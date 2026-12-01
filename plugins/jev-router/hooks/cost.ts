@@ -116,8 +116,12 @@ export const pairCost = (
   const price = priceFor(id, evidence.contextTokens ?? 0)
   const horizon = Math.max(1, Math.floor(config.horizon))
   const context = contextCost(id, stays ? id : undefined, evidence)
-  // Staying with the cache state unknown is taken as a warm read.
-  const first = context ? (stays ? context.next_request_usd ?? context.cached_read_usd : context.rebuild_usd) : undefined
+  // Staying with the cache state unknown is costed as a rebuild, like a cold
+  // cache: after a reload or a new session the cache is often gone (a log showed
+  // 65% of a 147k context written again), so the conservative estimate keeps a
+  // cheaper tier from losing to a warm read that may not exist. Later requests
+  // of the horizon read the cache either way.
+  const first = context ? (stays ? context.next_request_usd ?? context.rebuild_usd : context.rebuild_usd) : undefined
   const contextUsd = context && first !== undefined ? usd(first + (horizon - 1) * context.cached_read_usd) : undefined
   const output = outputEstimate(stats, effort)
   const outputUsd = price && output.tokens !== undefined ? usd((horizon * output.tokens * price.output) / 1000000) : undefined

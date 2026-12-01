@@ -196,7 +196,7 @@ What the run shows:
 Each tier at each effort is costed over `H` main requests (see below), in API-equivalent USD at list prices. Let `N` be the last-known context, `R` the estimated reusable tokens, `H` the horizon and `O` the expected output tokens per request at that effort:
 
 ```
-context, staying  = (R × read + (N − R) × write) / 1e6   warm cache; a cached read of N when its state is unknown
+context, staying  = (R × read + (N − R) × write) / 1e6   warm cache; a rebuild of N when its state is unknown (taken as cold, the conservative case)
 context, rebuild  = N × write / 1e6                      a switch of model, or a cold or expired cache
 pair cost         = first request's context + (H − 1) × N × read / 1e6 + H × O × output price / 1e6
 ```
@@ -219,7 +219,7 @@ Every main response records only `usage.model`, `input_tokens`, `output_tokens`,
 
 `$.session.usage()` adds its last-response `context.tokens`. This is a last-known context, not an exact count for the upcoming prompt. Each request's start time is captured immediately before sending; the lifetime includes time spent streaming the answer.
 
-Cache status (`cold`, `warm`, `hot`, `expired`, `unknown`) and reusable tokens are **estimates**, distinct from observed counters. A cache is labelled hot when the context reaches `cache_min_tokens` (20000) and the hit ratio reaches `cache_min_hit_ratio` (0.8); hot and warm are costed alike. Estimated reusable input is capped at `min(last-known context, last read + last write)`. After switching away, the router assumes **zero target cache reuse**, including a switch back to an earlier model. A conversation already under way when the router first sees it, as after a plugin reload, is `unknown`, not `cold`: its cache may well be warm.
+Cache status (`cold`, `warm`, `hot`, `expired`, `unknown`) and reusable tokens are **estimates**, distinct from observed counters. A cache is labelled hot when the context reaches `cache_min_tokens` (20000) and the hit ratio reaches `cache_min_hit_ratio` (0.8); hot and warm are costed alike. Estimated reusable input is capped at `min(last-known context, last read + last write)`. After switching away, the router assumes **zero target cache reuse**, including a switch back to an earlier model. A conversation already under way when the router first sees it, as after a plugin reload, is `unknown`, not `cold`: its cache may well be warm. Costs take `unknown` as a rebuild, the conservative case: logs showed such caches mostly gone, and assuming a warm read made staying look cheaper than it was.
 
 Conversation cache facts, actual-answer tracking and final plans stay in session memory. They are discarded on `/clear`, `/resume`, a changed session ID or a plugin reload. Compaction and a drop in last-known context invalidate cache evidence. Subagent usage can teach capabilities but never updates main cache facts.
 

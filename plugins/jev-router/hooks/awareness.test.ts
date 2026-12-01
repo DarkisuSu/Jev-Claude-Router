@@ -118,11 +118,11 @@ describe('pair costs', () => {
     expect(reloaded().status).toBe('unknown')
     expect(cacheEvidence(withContext({}, undefined), 0, config.cache).status).toBe('cold')
   })
-  test('staying reads the cache back, a model switch rebuilds it, and an effort change does not', () => {
-    // Staying: 5 cached reads of 865k on Opus 5.5, plus 5 x 2000 output tokens at the effort's own median.
-    expect(pairCost(O55, 'high', onOpusHigh, reloaded(), seenHigh, cost5)).toEqual({ usd: 1.065, context_usd: 0.865, output_usd: 0.2, output_tokens: 2000, output_basis: 'own', stays: true, rank: 20 })
+  test('staying on an unknown cache is costed as a rebuild, a model switch rebuilds it, and an effort change does not', () => {
+    // Staying, cache unknown (conservative): one rebuild of 865k at the 5-minute write rate, then 4 cached reads on Opus 5.5, plus 5 x 2000 output tokens at the effort's own median.
+    expect(pairCost(O55, 'high', onOpusHigh, reloaded(), seenHigh, cost5)).toEqual({ usd: 5.217, context_usd: 5.017, output_usd: 0.2, output_tokens: 2000, output_basis: 'own', stays: true, rank: 20 })
     // Same model, other effort: the cache is kept and the pooled median stands in, so the cost is the same.
-    expect(pairCost(O55, 'low', onOpusHigh, reloaded(), seenHigh, cost5)).toEqual({ usd: 1.065, context_usd: 0.865, output_usd: 0.2, output_tokens: 2000, output_basis: 'pooled', stays: true, rank: 20 })
+    expect(pairCost(O55, 'low', onOpusHigh, reloaded(), seenHigh, cost5)).toEqual({ usd: 5.217, context_usd: 5.017, output_usd: 0.2, output_tokens: 2000, output_basis: 'pooled', stays: true, rank: 20 })
     // Another model: its whole context is written once. Haiku 5.5 above 100k is priced at its long-context rate.
     expect(pairCost(H55, 'low', onOpusHigh, reloaded(), seenHigh, cost5)).toMatchObject({ stays: false, context_usd: 0.713625, output_usd: 0.025, usd: 0.738625 })
     expect(pairCost(S55, 'high', onOpusHigh, reloaded(), seenHigh, cost5).usd).toBe(2.6085)
@@ -130,14 +130,14 @@ describe('pair costs', () => {
   test('on a subscription the cache lasts an hour, and a rebuild is written at the hour rate', () => {
     expect(reloaded(true).ttlSource).toBe('subscription-1h')
     expect(pairCost(H55, 'low', onOpusHigh, reloaded(true), {}, cost5).context_usd).toBe(1.038)
-    expect(pairCost(O55, 'medium', onOpusHigh, reloaded(true), {}, cost5).context_usd).toBe(0.865)
+    expect(pairCost(O55, 'medium', onOpusHigh, reloaded(true), {}, cost5).context_usd).toBe(7.612)
   })
   test('unknowns stay unknown: no id, no price, no context, too little output', () => {
     expect(pairCost(undefined, 'low', onOpusHigh, reloaded(), seenHigh, cost5)).toEqual({ stays: false, output_basis: 'none' })
     expect(pairCost('claude-opus-future', 'low', onOpusHigh, reloaded(), seenHigh, cost5).usd).toBeUndefined()
     expect(pairCost(O55, 'low', onOpusHigh, cacheEvidence({}, 0, config.cache), seenHigh, cost5).usd).toBeUndefined()
     const noOutput = pairCost(O55, 'high', onOpusHigh, reloaded(), {}, cost5)
-    expect([noOutput.usd, noOutput.output_usd, noOutput.output_basis]).toEqual([0.865, undefined, 'none'])
+    expect([noOutput.usd, noOutput.output_usd, noOutput.output_basis]).toEqual([5.017, undefined, 'none'])
   })
   test('output samples are kept, the median resists outliers, and an effort needs enough samples of its own', () => {
     let stats = learnOutput({}, 'high', 100)!
@@ -258,19 +258,19 @@ describe('awareness engine integration', () => {
     expect(w.messageReads).toBe(0)
     expect(JSON.parse(w.fetches[0]!.body).state.recent_context).toBe('')
   })
-  test('the cheapest feasible pair runs: on a subscription, staying on a big warm Opus beats rebuilding it on Haiku', { options }, async ($, on) => {
+  test('the cheapest feasible pair runs: with the cache state unknown, staying on a big Opus is costed as a rebuild, so a feasible Haiku wins', { options }, async ($, on) => {
     mock.clock(on); mock.store(on, { caps: caps55, advanced: { tier_monotonic: false } })
     const w = world(on, answer({ 'haiku::low': 0.7, 'sonnet::high': 0.9, 'opus::high': 0.9 })), sent = bottom(on, w)
     w.contextTokens = 865000
     await begin($, 'a'); await step($, 'a'); await step($, 'a', 1)
-    // The session model (opus) stands in for the current one; an effort change
-    // keeps its cache, so all three opus efforts cost the same context.
-    expect(sent.map(s => `${s.model}/${s.effort}`)).toEqual([`${O55}/high`, `${O55}/high`])
+    // The session model (opus) stands in for the current one. Its cache is unknown
+    // (a reload), costed as a rebuild at the hour rate, so Haiku's one write is cheaper.
+    expect(sent.map(s => `${s.model}/${s.effort}`)).toEqual([`${H55}/low`, `${H55}/low`])
     const round = logLines(w).find(l => l.type === 'round')!
-    expect(round.decision).toEqual({ family: 'opus', effort: 'high', how: 'cheapest-feasible', usd: 0.865, threshold: 0.5 })
+    expect(round.decision).toEqual({ family: 'haiku', effort: 'low', how: 'cheapest-feasible', usd: 1.038, threshold: 0.5 })
     expect(round.cost_basis).toEqual({ context_tokens: 865000, cache: 'unknown', ttl: 'subscription-1h', horizon: 5, horizon_source: 'default', tolerance: 0.03, outputs: {} })
-    expect(round.candidates.slice(0, 2).map((c: any) => [c.pair, c.usd])).toEqual([['opus/low', 0.865], ['opus/medium', 0.865]])
-    expect(round.candidates.find((c: any) => c.pair === 'haiku/low').usd).toBe(1.038)
+    expect(round.candidates[0]).toMatchObject({ pair: 'haiku/low', usd: 1.038 })
+    expect(round.candidates.find((c: any) => c.pair === 'opus/low').usd).toBe(7.612)
     expect(w.fetches.length).toBe(2)
   })
   test('output per effort is learned from responses, kept across sessions, and costed in the next round', { options }, async ($, on) => {
