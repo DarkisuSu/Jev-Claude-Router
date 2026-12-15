@@ -189,6 +189,41 @@ What the run shows:
 - **Vague requests** were not sent to Haiku in this run, unlike the vaguer prompt of an earlier test (Haiku medium .51 on a read-only look at the login code with a few tool calls of history). With history the work facts change the ratings, so repeat the check in a live session as well.
 - Effort rises with uncertainty: precise requests resolve at low, vague and hard ones at high to max. Ratings across efforts are close to flat (a few hundredths), so the effort picked is often where a rating crosses 0.5, not a sharp preference.
 
+### Measured use in real work (2026-11-03 to 2026-12-15)
+
+Read from one person's local log (`Write log` on): 811 rounds over 17 days, versions 0.5 to 0.7.x. The log holds no prompt text, so the work is grouped by what the log records, not by what was asked.
+
+**What the work was.** 492 rounds (61%) were not routed at all: 433 scheduled triggers, 41 task notifications and 18 peer messages. The other 319 were typed in the composer (294) or sent through the SDK (25). For 317 of them the log keeps a summary of the session's recent work, which gives the kind of work going on:
+
+| Kind of work | Rounds | Share | Mostly picked |
+|---|---|---|---|
+| Editing code (files changed in the recent work) | 166 | 52% | Sonnet and Opus at low or medium |
+| Git and release housekeeping (commits, pushes, tags, no file edits) | 117 | 37% | Sonnet at low or medium, Haiku at low |
+| Conversation without tools (questions, discussion) | 31 | 10% | Sonnet at any effort, Haiku at low |
+| Reading and investigating | 3 | 1% | Sonnet at low |
+
+**What was picked.** Of about 1,600 routed requests (steps) with measured usage: Sonnet 71%, Opus 23%, Haiku 6%. The model changed in 120 of 1,593 (8%): 91 to Haiku, 22 from Opus to Sonnet and 7 from Sonnet to Opus; only 8 of those wrote the context again. Effort moved far more often than the model: from the `high` it came with to `medium` in 51% and to `low` in 23%, and up to `xhigh` in 4%.
+
+**What it saved (rough).** Each request is priced twice from the tokens the API reported, at list prices (see [Prices](#prices)): once on the model it was sent on, once on the model it came with (the baseline, same tokens; a cache a switch had to write again is counted as a read there, so a switch is not made to look dearer than staying).
+
+| | Requests | Baseline | Actual | Saved |
+|---|---|---|---|---|
+| Model kept (effort may change) | 1,473 | $102.37 | $102.37 | $0 |
+| Opus to Haiku | 38 | $1.75 | $0.30 | $1.45 |
+| Sonnet to Haiku | 53 | $1.34 | $0.57 | $0.77 |
+| Opus to Sonnet | 22 | $0.94 | $0.84 | $0.10 |
+| Sonnet to Opus | 7 | $0.20 | $0.41 | -$0.20 |
+| **All routed requests** | 1,593 | **$106.60** | **$104.49** | **about $2.1 (2%)** |
+
+Jev's own calls (319 requests, about 10,000 input tokens each at $0.042 per million) cost about $0.12, so the net is **about $2, or 2% of API-equivalent spend**.
+
+Why it is small:
+
+- The conversations were long (hundreds of thousands of tokens) with a hot cache, so 96% of the cost sat in requests that stayed on their model and read that cache. A switch there writes the whole context again, which is why the router seldom paid for one (see [Pair cost](#pair-cost)). The savings came from the few switches made while the context was small.
+- Effort changes saved nothing that could be measured. The output of a request was about the same at every effort (a mean of roughly 730 to 870 tokens at low, medium and high), because most requests are short tool-call steps, so they are counted as zero rather than guessed.
+
+Limits of this estimate: one person's work, one mix of versions; API-equivalent list prices, not a subscription bill or a promise of savings; the baseline is the model each request came with, and the answer it would have given is assumed the same; the 0.7.4 change (an unknown cache costed as a rebuild) came after most of this log.
+
 ## Costs
 
 ### Pair cost
