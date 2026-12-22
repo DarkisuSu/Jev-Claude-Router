@@ -61,12 +61,15 @@ export const withContext = (state: CacheState, value: unknown): CacheState => {
   return { ...state, contextTokens }
 }
 
-// Official standard API prices per million tokens, verified 2026-10-14.
-// This table only prices observed IDs; it NEVER supplies routing targets.
-// Unknown releases and special variants have no price rather than inheriting
-// an obsolete family's price. See README for tokenizer/plan limitations.
+// Official standard API prices per million tokens, verified 2026-10-14. This
+// built-in snapshot is the last resort: prices stored by a refresh or set by the
+// person (facts.ts) come first, and a model with neither is estimated from the
+// latest known one of its family, flagged `estimatedFrom`, never silently.
+// The table only prices observed IDs; it NEVER supplies routing targets.
 export const PRICING_AS_OF = '2026-10-14'
-export type Price = { input: number; output: number; read: number; write5m: number; write1h: number }
+export type Price = { input: number; output: number; read: number; write5m: number; write1h: number; estimatedFrom?: string }
+// A stored price, with the one that applies above 100k tokens of context when the model has two.
+export type StoredPrice = { base: Price; above100k?: Price }
 const price = (input: number, output: number, read = input * 0.1): Price => ({ input, output, read, write5m: input * 1.25, write1h: input * 2 })
 const modelKey = (id: string) => id.replace(/-\d{8}$/, '')
 const cacheMinimumFor = (id: string) => {
@@ -76,30 +79,63 @@ const cacheMinimumFor = (id: string) => {
   if (['claude-sonnet-4', 'claude-sonnet-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-4', 'claude-opus-4-1', 'claude-opus-4-8'].includes(name)) return 1024
   return 512 // Remaining priced releases in this snapshot use 512.
 }
+const OLD_SHORT_CONTEXT = ['claude-sonnet-4', 'claude-sonnet-4-5', 'claude-opus-4', 'claude-opus-4-1', 'claude-opus-4-5', 'claude-haiku-4-5', 'claude-3-5-haiku']
+const snapshot = (context: number): Record<string, Price> => ({
+  'claude-3-5-haiku': price(0.8, 4),
+  'claude-haiku-4-5': price(1, 5),
+  'claude-haiku-5-5': context > 100000 ? price(0.5, 2.5) : price(0.1, 0.5),
+  'claude-sonnet-4': price(3, 15),
+  'claude-sonnet-4-5': price(3, 15),
+  'claude-sonnet-4-6': price(3, 15),
+  'claude-sonnet-5': price(2, 10),
+  'claude-sonnet-5-5': price(2, 10, 0.1),
+  'claude-opus-4': price(15, 75),
+  'claude-opus-4-1': price(15, 75),
+  'claude-opus-4-5': price(5, 25),
+  'claude-opus-4-6': price(5, 25),
+  'claude-opus-4-7': price(5, 25),
+  'claude-opus-4-8': price(5, 25),
+  'claude-opus-5': price(5, 25),
+  'claude-opus-5-5': price(4, 20, 0.2),
+})
+
+// What a refresh stored or the person set, by model id (set at load and after each change).
+let stored: Record<string, StoredPrice> = {}
+export const setStoredPrices = (prices: Record<string, StoredPrice>) => { stored = { ...prices } }
+
+// Whether a price is known for the model, from the stored layer or the snapshot (an estimate is not).
+export const knownPriceIds = (): string[] => [...Object.keys(stored), ...Object.keys(snapshot(0))]
+export const hasPrice = (id: string): boolean => knownPriceIds().includes(modelKey(id))
+
+// The tier and release of a model id, to find the latest known one of a family.
+const release = (name: string): { family: string; rank: number } | undefined => {
+  const m = /^claude-(haiku|sonnet|opus|fable)-(\d+)(?:-(\d+))?$/.exec(name) ?? /^claude-(\d+)(?:-(\d+))?-(haiku|sonnet|opus|fable)$/.exec(name)
+  if (!m) return undefined
+  const named = /^[a-z]/.test(m[1]!)
+  const family = named ? m[1]! : m[3]!
+  const major = Number(named ? m[2] : m[1]), minor = Number((named ? m[3] : m[2]) ?? 0)
+  return { family, rank: major * 1000 + minor }
+}
+
 export const priceFor = (id: string, context: number): Price | undefined => {
   if (/\[|fast|1m|plan/i.test(id)) return undefined
   const name = modelKey(id)
-  // Older long-context variants/modifiers are not exposed by this API.
-  if (context > 200000 && ['claude-sonnet-4', 'claude-sonnet-4-5', 'claude-opus-4', 'claude-opus-4-1', 'claude-opus-4-5', 'claude-haiku-4-5', 'claude-3-5-haiku'].includes(name)) return undefined
-  const prices: Record<string, Price> = {
-    'claude-3-5-haiku': price(0.8, 4),
-    'claude-haiku-4-5': price(1, 5),
-    'claude-haiku-5-5': context > 100000 ? price(0.5, 2.5) : price(0.1, 0.5),
-    'claude-sonnet-4': price(3, 15),
-    'claude-sonnet-4-5': price(3, 15),
-    'claude-sonnet-4-6': price(3, 15),
-    'claude-sonnet-5': price(2, 10),
-    'claude-sonnet-5-5': price(2, 10, 0.1),
-    'claude-opus-4': price(15, 75),
-    'claude-opus-4-1': price(15, 75),
-    'claude-opus-4-5': price(5, 25),
-    'claude-opus-4-6': price(5, 25),
-    'claude-opus-4-7': price(5, 25),
-    'claude-opus-4-8': price(5, 25),
-    'claude-opus-5': price(5, 25),
-    'claude-opus-5-5': price(4, 20, 0.2),
+  const own = stored[name]
+  if (own) return context > 100000 && own.above100k ? own.above100k : own.base
+  const known = snapshot(context)
+  if (name in known) {
+    // Older long-context variants/modifiers are not exposed by this API.
+    return context > 200000 && OLD_SHORT_CONTEXT.includes(name) ? undefined : known[name]
   }
-  return prices[name]
+  // Not priced anywhere: the latest known release of the same family stands in, flagged.
+  const wanted = release(name)
+  if (!wanted) return undefined
+  const latest = [...Object.keys(stored), ...Object.keys(known)]
+    .map(key => ({ key, r: release(key) }))
+    .filter(c => c.r?.family === wanted.family)
+    .sort((a, b) => b.r!.rank - a.r!.rank)[0]
+  const base = latest ? priceFor(latest.key, context) : undefined
+  return base ? { ...base, estimatedFrom: latest!.key } : undefined
 }
 
 export type Evidence = {

@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { FAKE_KEY, logLines, rankWide, rerank, world } from './testkit'
+import { FAKE_KEY, LEARNED_ALL, logLines, jevAnswer, world } from './testkit'
 import { FAILURE_LINES, MAX_FILES, NOTE, READ_SNIPPETS, RECENT_CALLS, SNIPPET_CHARS, SNIPPET_LINES, codeSnippets, composeWork, parseGit, pathText, workFacts } from './work'
 
 const use = (tool: string, input: Record<string, unknown> = {}, isError?: true) => ({ tool, input, ...(isError ? { isError } : {}) })
@@ -65,10 +65,10 @@ describe('the work summary', () => {
   })
 })
 
-const options = { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on', work_summary: true, code_snippets: false }
+const options = { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on', work_summary: true, code_snippets: false }
 const answer = (questions: Record<string, unknown>) => ({
   status: 200,
-  body: 'catalog_has_match' in questions ? rankWide(0.9, 'speckit-specify', { 'sonnet::medium': 0.9 }, questions) : rerank(questions, { 'speckit-specify': 0.9 }),
+  body: jevAnswer({ 'sonnet::medium': 0.9 }, questions),
 })
 const begin = async ($: Engine, text = 'Apply that fix.') => {
   await $.prompt.submit({ text, asUser: true })
@@ -79,7 +79,7 @@ const MESSAGES = [{ role: 'user', text: 'Fix the login' }, assistant(use('Edit',
 
 describe('the work summary reaches Jev', () => {
   test('on: the routing facts carry it, with the repository, and the log keeps no paths or code', { options }, async ($, on) => {
-    mock.clock(on); mock.store(on, {})
+    mock.clock(on); mock.store(on, LEARNED_ALL)
     const w = world(on, answer)
     w.messages = MESSAGES as never
     w.git = GIT
@@ -98,7 +98,7 @@ describe('the work summary reaches Jev', () => {
   })
 
   test('off: nothing about the work is sent and git is not asked', { options: { ...options, work_summary: false } }, async ($, on) => {
-    mock.clock(on); mock.store(on, {})
+    mock.clock(on); mock.store(on, LEARNED_ALL)
     const w = world(on, answer)
     w.messages = MESSAGES as never
     w.git = GIT
@@ -175,7 +175,7 @@ describe('code snippets reach Jev', () => {
   const messages = [assistant(use('Edit', { file_path: 'Assets/A.cs', old_string: 'PRIVATE OLD', new_string: 'PRIVATE NEW' }))]
 
   test('on: the snippets ride in the routing facts, and the log keeps only a count', { options: on$ }, async ($, on) => {
-    mock.clock(on); mock.store(on, {})
+    mock.clock(on); mock.store(on, LEARNED_ALL)
     const w = world(on, answer)
     w.messages = messages as never
     await begin($)
@@ -188,7 +188,7 @@ describe('code snippets reach Jev', () => {
   })
 
   test('off: no code is sent', { options: { ...on$, code_snippets: false } }, async ($, on) => {
-    mock.clock(on); mock.store(on, {})
+    mock.clock(on); mock.store(on, LEARNED_ALL)
     const w = world(on, answer)
     w.messages = messages as never
     await begin($)
@@ -197,7 +197,7 @@ describe('code snippets reach Jev', () => {
   })
 
   test('with model routing off nothing about the work is sent', { options: { ...on$, model_routing: 'off' } }, async ($, on) => {
-    mock.clock(on); mock.store(on, {})
+    mock.clock(on); mock.store(on, LEARNED_ALL)
     const w = world(on, answer)
     w.messages = messages as never
     await begin($)

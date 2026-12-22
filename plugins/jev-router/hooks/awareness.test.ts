@@ -4,8 +4,8 @@ import type { On } from 'claude-code'
 import { STATE_CHAR_BUDGET, recentContext, routingFacts, scrubText, type MessageLike } from './awareness'
 import { cacheEvidence, observeUsage, withContext } from './cache'
 import { sharedConfig } from './settings'
-import { rankWideBody, route } from './router'
-import { FAKE_KEY, logLines, memoryStore, rankWide, rerank, world, type World } from './testkit'
+import { feasibilityBody, route } from './router'
+import { FAKE_KEY, logLines, memoryStore, jevAnswer, world, type World } from './testkit'
 import { learn, noteContext, type Caps } from './model'
 import { horizonFor, learnOutput, normalizeStats, outputEstimate, outputSummary, pairCost } from './cost'
 
@@ -170,10 +170,10 @@ describe('pair costs', () => {
   })
 })
 
-const options = { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' }
+const options = { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' }
 // Jev's feasibility per 'tier::effort'; every other pair asked is judged unable.
 const answer = (feasible: Record<string, number> = {}) => (questions: Record<string, unknown>) => {
-  const body: any = 'catalog_has_match' in questions ? rankWide(0.9, 'speckit-specify', feasible, questions) : rerank(questions, { 'speckit-specify': 0.9 })
+  const body: any = jevAnswer(feasible, questions)
   return { status: 200, body }
 }
 const begin = async ($: Engine, id: string, text = 'Apply that fix.') => {
@@ -203,10 +203,9 @@ describe('awareness engine integration', () => {
     const w = world(on, answer({ 'sonnet::medium': 0.9 })); bottom(on, w)
     w.messages = [{ role: 'user', text: `Fix private-ledger-goal ${FAKE_KEY}` }, { role: 'assistant', text: 'The transaction race needs a lock.' }]
     await begin($, 'a')
-    expect(w.fetches.length).toBe(2)
-    const wide = JSON.parse(w.fetches[0]!.body), reranked = JSON.parse(w.fetches[1]!.body)
+    expect(w.fetches.length).toBe(1)
+    const wide = JSON.parse(w.fetches[0]!.body)
     expect(wide.state.recent_context).toContain('private-ledger-goal')
-    expect(reranked.state.recent_context).toBe(wide.state.recent_context)
     expect(wide.state.recent_context.includes(FAKE_KEY)).toBe(false)
     expect(wide.questions['feasible::haiku::low'].type).toBe('noul')
     expect(wide.state.routing_context.context).toBeDefined()
@@ -214,7 +213,6 @@ describe('awareness engine integration', () => {
     const logs = [...w.written.values()].join('\n')
     expect(logs.includes('private-ledger-goal')).toBe(false)
     expect(logs.includes(FAKE_KEY)).toBe(false)
-    expect(w.seen?.context?.join('\n')).toContain('speckit-specify')
   })
   test('after a response, the next Jev request carries the context that model answered over and the session window', { options }, async ($, on) => {
     mock.clock(on); mock.store(on, { caps })
@@ -222,7 +220,7 @@ describe('awareness engine integration', () => {
     w.window = 1000000; w.sessionModel = SONNET
     await begin($, 'a'); await step($, 'a')
     await begin($, 'b')
-    const body = JSON.parse(w.fetches[2]!.body)
+    const body = JSON.parse(w.fetches[1]!.body)
     const context = body.state.routing_context.context
     expect(context.conversation_tokens).toBe(100000)
     expect(context.per_tier.sonnet.largest_context_answered).toBe(100000)
@@ -271,7 +269,7 @@ describe('awareness engine integration', () => {
     expect(round.cost_basis).toEqual({ context_tokens: 865000, cache: 'unknown', ttl: 'subscription-1h', horizon: 5, horizon_source: 'default', tolerance: 0.03, outputs: {} })
     expect(round.candidates[0]).toMatchObject({ pair: 'haiku/low', usd: 1.038 })
     expect(round.candidates.find((c: any) => c.pair === 'opus/low').usd).toBe(7.612)
-    expect(w.fetches.length).toBe(2)
+    expect(w.fetches.length).toBe(1)
   })
   test('output per effort is learned from responses, kept across sessions, and costed in the next round', { options }, async ($, on) => {
     mock.clock(on); const saved = memoryStore(on, { caps })
@@ -324,14 +322,14 @@ describe('awareness engine integration', () => {
     on('tool.call', () => ({ result: 'secret tool output', isError: true } as never))
     on('turn.complete', () => ({ text: '' } as never))
     await begin($, 'a'); await step($, 'a')
-    await $.tool.call({ tool: 'Skill', skill: 'speckit-specify' } as never)
-    await $.tool.call({ tool: 'Skill', skill: 'speckit-specify', agentId: 'sub' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'npm test' } as never)
+    await $.tool.call({ tool: 'Bash', command: 'npm test', agentId: 'sub' } as never)
     await $.turn.complete({ turnId: 'a', answer: 'OK', durationMs: 1, isAborted: false, usage: usage(SONNET) } as never)
     await begin($, 'b')
-    const facts = JSON.parse(w.fetches[2]!.body).state.routing_context.previous_attempt
+    const facts = JSON.parse(w.fetches[1]!.body).state.routing_context.previous_attempt
     expect(facts.toolFailures).toBe(1)
     expect(facts.correctness).toBe('unknown')
-    expect(w.fetches[2]!.body.includes('secret tool output')).toBe(false)
+    expect(w.fetches[1]!.body.includes('secret tool output')).toBe(false)
     expect([...w.written.values()].join('\n').includes('secret tool output')).toBe(false)
   })
   test('a changed session uses its own live excerpts and resets previous attempts', { options }, async ($, on) => {
@@ -341,7 +339,7 @@ describe('awareness engine integration', () => {
     await begin($, 'a'); await step($, 'a')
     w.sessionId = 'new'; w.messages = [{ role: 'user', text: 'new-session-goal' }]
     await begin($, 'b')
-    const body = JSON.parse(w.fetches[2]!.body)
+    const body = JSON.parse(w.fetches[1]!.body)
     expect(body.state.recent_context).toContain('new-session-goal')
     expect(body.state.recent_context.includes('old-session-secret-goal')).toBe(false)
     expect(body.state.routing_context.previous_attempt).toBe(null)
@@ -369,35 +367,26 @@ describe('awareness engine integration', () => {
 })
 
 describe('Jev response schema', () => {
-  test('feasibility rides rank_wide; skill rerank keeps bounded task context and asks no model questions', async () => {
-    const routeConfig = { model: 'jev-latest', gateThreshold: 0.3, fitsThreshold: 0.3, shortlist: 3, modelFamilies: ['haiku', 'sonnet', 'opus'], recentContext: 'user: Fix the payment race.' }
+  test('feasibility rides one request with the bounded task context, and a bigger tier never rates below a smaller one', async () => {
+    const routeConfig = { model: 'jev-latest', modelFamilies: ['haiku', 'sonnet', 'opus'], recentContext: 'user: Fix the payment race.' }
     const bodies: any[] = []
     const response = answer({ 'haiku::low': 0.2, 'sonnet::medium': 0.9, 'opus::high': 0.95 })
-    const result = await route('Apply that fix.', [{ name: 'speckit-specify', description: 'Write a spec' }], routeConfig, async body => {
+    const result = await route('Apply that fix.', routeConfig, async body => {
       const parsed = JSON.parse(body); bodies.push(parsed)
       const res = response(parsed.questions)
       return { status: res.status, text: JSON.stringify(res.body) }
     }, async () => 0)
-    expect(bodies.length).toBe(2)
+    expect(bodies.length).toBe(1)
+    expect(bodies[0].state.recent_context).toBe('user: Fix the payment race.')
     // Sonnet is never below Haiku (0.2 at low); Jev's own ratings are kept beside.
     expect(result.feasible?.sonnet).toEqual({ low: 0.2, medium: 0.9, high: 0.1, xhigh: 0.1, max: 0.1 })
     expect(result.feasibleRaw?.sonnet).toEqual({ low: 0.1, medium: 0.9, high: 0.1, xhigh: 0.1, max: 0.1 })
-    expect(bodies[1].state.recent_context).toBe(bodies[0].state.recent_context)
-    expect(Object.keys(bodies[1].questions).some(k => k.startsWith('feasible::'))).toBe(false)
   })
-  test('an invalid feasibility answer is dropped and does not stop Skill Selection', async () => {
-    const cfg = { model: 'jev-latest', gateThreshold: 0.3, fitsThreshold: 0.3, shortlist: 3, modelFamilies: ['haiku', 'sonnet'] }
-    let calls = 0
-    const result = await route('Fix it.', [{ name: 'speckit-specify', description: 'Write a spec' }], cfg, async body => {
-      calls++
-      const questions = JSON.parse(body).questions
-      const r: any = calls === 1 ? rankWide(0.9, 'speckit-specify') : rerank(questions, { 'speckit-specify': 0.9 })
-      if (calls === 1) r.answers['feasible::sonnet::low'] = { type: 'noul', noul: 2 }
-      return { status: 200, text: JSON.stringify(r) }
-    }, async () => 0)
+  test('an invalid feasibility answer is dropped and is not an error', async () => {
+    const cfg = { model: 'jev-latest', modelFamilies: ['haiku', 'sonnet'] }
+    const result = await route('Fix it.', cfg, async () => ({ status: 200, text: JSON.stringify({ answers: { 'feasible::sonnet::low': { type: 'noul', noul: 2 } } }) }), async () => 0)
     expect(result.feasible).toBeUndefined()
-    expect(result.outcome).toBe('selected')
-    expect(calls).toBe(2)
-    expect(Object.keys(rankWideBody('Fix it.', [], cfg).questions)).toEqual(['haiku', 'sonnet'].flatMap(f => ['low', 'medium', 'high', 'xhigh', 'max'].map(e => `feasible::${f}::${e}`)))
+    expect(result.outcome).toBe('judged')
+    expect(Object.keys(feasibilityBody('Fix it.', cfg).questions)).toEqual(['haiku', 'sonnet'].flatMap(f => ['low', 'medium', 'high', 'xhigh', 'max'].map(e => `feasible::${f}::${e}`)))
   })
 })

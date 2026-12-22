@@ -1,8 +1,8 @@
 {
   "name": "jev-router",
   "displayName": "Jev Router",
-  "version": "0.7.4",
-  "description": "Routes skills and models with TypeSafe Jev and supplies automatic assistant-owned typed decisions throughout a task",
+  "version": "0.8.0",
+  "description": "Routes each message to the cheapest Claude model and effort TypeSafe Jev judges able to do the work, and supplies automatic assistant-owned typed decisions throughout a task",
   "author": {
     "name": "Darkisu.Su"
   },
@@ -17,7 +17,7 @@
     "enabled": {
       "type": "boolean",
       "title": "General · Router enabled",
-      "description": "Turn skill selection, model routing and automatic decisions on or off without uninstalling the plugin.\nDefault: on",
+      "description": "Turn model routing and automatic decisions on or off without uninstalling the plugin.\nDefault: on",
       "default": true
     },
     "write_log": {
@@ -30,12 +30,6 @@
       "type": "boolean",
       "title": "General · Reset all settings to defaults",
       "description": "Turn on to restore every setting below. The API key is kept. The switch turns itself off.\nDefault: off",
-      "default": false
-    },
-    "skill_routing": {
-      "type": "boolean",
-      "title": "Skill · Skill selection (experimental)",
-      "description": "Experimental. Jev screens the skills for each prompt and the prompt carries the ones it kept; Claude Code still lists every skill itself, so this adds a hint rather than replacing the list. Off: no skill is suggested and the skill index is not built; model routing and automatic decisions are unaffected. The Router enabled switch stops all three.\nDefault: off",
       "default": false
     },
     "decision_routing": {
@@ -62,72 +56,18 @@
       "description": "Fable is the tier above Opus: the most capable and the most expensive, and on some accounts it needs usage credits beyond a subscription. Off: it is never asked about, probed or used. On: it is probed once on first use and runs only when no cheaper tier and effort is judged able, or when Jev judges a larger model is needed after trouble.\nDefault: off",
       "default": false
     },
-    "escalation": {
-      "type": "string",
-      "title": "Model · Escalate when work goes wrong (experimental)",
-      "description": "Experimental. Within one turn, when tool calls keep failing (Bash, PowerShell, Edit or Write failing in a row, or the same operation failing again), have Jev diagnose it (tried but still wrong: a larger model; not thorough enough: more effort; ordinary failures: no change) and raise the model or effort for the steps that follow. off: nothing. dry-run: only log what it would do. on: switch. Needs model routing on to switch.\nDefault: dry-run",
-      "options": [
-        "off",
-        "dry-run",
-        "on"
-      ],
-      "default": "dry-run"
-    },
-    "gate_threshold": {
-      "type": "number",
-      "title": "Skill · Gate threshold",
-      "description": "Two yes/no questions open the gate: does the request name a skill or workflow itself, and does a listed skill do what it asks. If neither is at least this likely, no skill is suggested.\nDefault: 0.5",
-      "min": 0,
-      "max": 1,
-      "default": 0.5
-    },
-    "fits_threshold": {
-      "type": "number",
-      "title": "Skill · Fits threshold",
-      "description": "Every shortlisted skill whose fit reaches this is suggested, with no count limit. In the logs, skills that clearly fit scored 0.69 and up and unrelated ones 0.4 and below.\nDefault: 0.5",
-      "min": 0,
-      "max": 1,
-      "default": 0.5
-    },
-    "skill_trim_hint": {
-      "type": "boolean",
-      "title": "Skill · Remind me to trim the skill listing",
-      "description": "With skill selection on, at each session start say so while the skill listing is not trimmed (no description cap, or a project skill still in full), and name the command that trims it (/jev-skills opt). Nothing is written until you run it.\\nDefault: on",
-      "default": true
-    },
     "chat_notice": {
       "type": "boolean",
       "title": "General · Show choices in the conversation",
-      "description": "Add a line to the conversation, which you see and the model does not read, saying what Jev chose for each message: model and effort, skill, saved tool. The status line shows it too, where the host draws one.\nDefault: on",
+      "description": "Add a line to the conversation, which you see and the model does not read, saying what Jev chose for each message: model and effort. The status line shows it too, where the host draws one.\nDefault: on",
       "default": true
     },
-    "tool_routing": {
+    "refresh_reminder": {
       "type": "boolean",
-      "title": "Tool · Tool selection (experimental)",
-      "description": "Experimental. Jev suggests a saved tool (a script an assistant wrote for earlier work) when a request looks like work it already did. Claude decides whether to run it; nothing runs by itself. Off: saved tools are neither asked about nor suggested.\nDefault: off",
-      "default": false
-    },
-    "tool_save": {
-      "type": "boolean",
-      "title": "Tool · Let Claude save tools",
-      "description": "Expose the save_tool tool and tell Claude to save scripts it writes for repeatable work. Only a pointer, a description and how to run it are kept (never the file's content), in your own Claude data, not in the project. Manage them with /jev-tool.\nDefault: on",
-      "default": true
-    },
-    "tool_threshold": {
-      "type": "number",
-      "title": "Tool · Selection threshold",
-      "description": "The best-fitting saved tool is suggested when Jev puts at least this probability on one of the saved tools doing what the request asks. Raise it to suggest fewer.\nDefault: 0.5",
-      "min": 0,
-      "max": 1,
-      "default": 0.5
-    },
-    "tool_save_threshold": {
-      "type": "number",
-      "title": "Tool · Save threshold",
-      "description": "A tool is saved only when Jev judges it at least this likely to serve other work, not just the task it was written for. 0 saves without asking Jev.\nDefault: 0.5",
-      "min": 0,
-      "max": 1,
-      "default": 0.5
+      "title": "General · Remind me to refresh model facts",
+      "description": "Once per session, remind you to run /jev-router:refresh-models when a listed or answering model has no price, or the stored prices and descriptions are old. Never fetches anything and never blocks routing.\nDefault: on",
+      "default": true,
+      "required": false
     },
     "model_routing": {
       "type": "string",
@@ -163,7 +103,7 @@
     "jev_context_enabled": {
       "type": "boolean",
       "title": "Routing · Share recent context with Jev",
-      "description": "Send bounded recent user/assistant excerpts, a summary of the work in progress and the gist of the code to api.typesafe.ai with the existing classification call (the last two have their own switches). Tool payloads and skill blocks are excluded; common credentials are redacted on a best-effort basis. Excerpts are never logged. Disable to send only the current prompt text.\nDefault: true",
+      "description": "Send bounded recent user/assistant excerpts, a summary of the work in progress and the gist of the code to api.typesafe.ai with the existing classification call (the last two have their own switches). Tool payloads are excluded; common credentials are redacted on a best-effort basis. Excerpts are never logged. Disable to send only the current prompt text.\nDefault: true",
       "default": true
     }
   }

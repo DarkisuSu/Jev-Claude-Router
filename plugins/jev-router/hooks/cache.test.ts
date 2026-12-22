@@ -4,7 +4,7 @@ import type { On } from 'claude-code'
 import { cacheEvidence, cacheAdvice, estimateSwitch, observeUsage, priceFor, resetCache, withContext, type CacheState, type UsageLike } from './cache'
 import { sharedConfig, parseSetting } from './settings'
 import { DEFAULT_EFFORT_LEVELS } from './questions'
-import { FAKE_KEY, logLines, memoryStore, PROMPT, rankWide, rerank, world, type World } from './testkit'
+import { FAKE_KEY, logLines, memoryStore, PROMPT, jevAnswer, world, type World } from './testkit'
 import type { Plan } from './model'
 
 const SONNET = 'claude-sonnet-4-6'
@@ -122,14 +122,14 @@ describe('cache evidence and estimator', () => {
 
 // These tests give Jev's rating of one tier alone, so the tier clamp is off.
 const learned = { caps: { version: '9.9.9', families: { opus: { id: OPUS, ok: true, effort: true, at: '' }, sonnet: { id: SONNET, ok: true, effort: true, at: '' }, haiku: { id: HAIKU, ok: true, effort: true, at: '' } }, retryOk: true }, advanced: { tier_monotonic: false } }
-const options = { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, model_routing: 'on', write_log: true }
+const options = { typesafe_api_key: FAKE_KEY, model_routing: 'on', write_log: true }
 // Jev judges only the chosen tier at the chosen effort (0 low, 1 medium,
 // 2 high) able to do the work; `fail` makes Jev answer with an error.
 type Choice = { model: string; score: number; fail?: boolean }
 const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
 const jev = (choice: Choice) => (q: Record<string, unknown>) => {
   if (choice.fail) return { status: 500, body: { error: 'down' } }
-  const body: any = 'catalog_has_match' in q ? rankWide(0.9, 'speckit-specify', { [`${choice.model}::${LEVELS[choice.score]}`]: 0.95 }, q) : rerank(q, { 'speckit-specify': 0.9 })
+  const body: any = jevAnswer({ [`${choice.model}::${LEVELS[choice.score]}`]: 0.95 }, q)
   return { status: 200, body }
 }
 const begin = async ($: Engine, id: string) => {
@@ -163,7 +163,7 @@ describe('cache routing engine integration', () => {
     await begin($, 'up'); await step($, 'up')
     expect(sent.at(-1)).toEqual({ model: OPUS, effort: 'high' })
     expect(last(w)?.cache_advice.estimate.switchingPremium > 0).toBe(true)
-    const facts = JSON.parse(w.fetches.at(-2)!.body).state.routing_context
+    const facts = JSON.parse(w.fetches.at(-1)!.body).state.routing_context
     expect(facts.context.conversation_tokens).toBe(100000)
     expect(facts.model_costs).toBeUndefined()
     choice.model = 'sonnet'; choice.score = 0
@@ -180,7 +180,7 @@ describe('cache routing engine integration', () => {
     expect(sent[1]).toEqual({ model: SONNET, effort: 'medium' })
     expect(last(w)?.reasons).toContain('model:no-jev-answer')
   })
-  test('actual previous routed model supplies cost evidence while Jev switching and skill routing continue', { options }, async ($, on) => {
+  test('actual previous routed model supplies cost evidence while Jev switching continues', { options }, async ($, on) => {
     mock.clock(on); mock.store(on, learned)
     const choice: Choice = { model: 'opus', score: 2 }
     const w = world(on, jev(choice)), sent = bottom(on, w)
@@ -191,8 +191,7 @@ describe('cache routing engine integration', () => {
     expect(last(w)?.cache_advice.mode).toBe('advisory')
     expect(last(w)?.jev_recommended.model).toBe('sonnet')
     expect(last(w)?.final_recommended.model).toBe(SONNET)
-    expect(w.fetches.length).toBe(4)
-    expect(w.seen?.context?.join('\n')).toContain('speckit-specify')
+    expect(w.fetches.length).toBe(2)
     const display = await $.command.run({ command: 'jev-model', args: '' })
     expect(display.text).toContain('observed read/write 99000/0 tokens')
     expect(display.text).toContain('estimated switch premium')
@@ -316,8 +315,8 @@ describe('cache routing engine integration', () => {
     choice.fail = true
     await begin($, 'b'); await step($, 'b', 0, { model: OPUS })
     expect(sent[1]?.model).toBe(OPUS)
-    // Jev's error ends the round after one request.
-    expect(w.fetches.length).toBe(3)
+    // One request per round, an error included.
+    expect(w.fetches.length).toBe(2)
   })
   test('clear, resume, compaction and replaced session ID invalidate evidence', { options }, async ($, on) => {
     mock.clock(on); mock.store(on, learned)

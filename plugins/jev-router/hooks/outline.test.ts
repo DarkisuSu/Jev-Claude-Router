@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { FAKE_KEY, logLines, rankWide, rerank, world } from './testkit'
+import { FAKE_KEY, logLines, jevAnswer, world } from './testkit'
 import { OUTLINE_CHARS, OUTLINE_FILES, OUTLINE_SYMBOLS, codeOutline, outlineOf } from './outline'
 
 const CSHARP = `// Signs a player in and keeps the session token fresh.
@@ -118,11 +118,11 @@ describe('the outlines of the files the conversation touched', () => {
   })
 })
 
-const options = { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' }
+const options = { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' }
 const CAPS = { version: '9.9.9', families: { haiku: { id: 'claude-haiku-t', ok: true, effort: true, at: '' }, sonnet: { id: 'claude-sonnet-t', ok: true, effort: true, at: '' }, opus: { id: 'claude-opus-t', ok: true, effort: true, at: '' } }, retryOk: true }
 const answer = (questions: Record<string, unknown>) => ({
   status: 200,
-  body: 'catalog_has_match' in questions ? rankWide(0.9, 'speckit-specify', { 'sonnet::medium': 0.9 }, questions) : rerank(questions, { 'speckit-specify': 0.9 }),
+  body: jevAnswer({ 'sonnet::medium': 0.9 }, questions),
 })
 const begin = async ($: Engine, text = 'Apply that fix.') => {
   await $.prompt.submit({ text, asUser: true })
@@ -149,7 +149,7 @@ describe('Jev sees the gist of the code', () => {
   })
 
   test('off with its switch', { options: { ...options, code_snippets: false, work_summary: false } }, async ($, on) => {
-    mock.clock(on); mock.store(on, {})
+    mock.clock(on); mock.store(on, { caps: CAPS })
     const w = world(on, answer)
     w.messages = MESSAGES as never
     await begin($)
@@ -157,7 +157,7 @@ describe('Jev sees the gist of the code', () => {
   })
 
   test('sharing recent context off keeps all of it home, and so does routing off', { options: { ...options, jev_context_enabled: false } }, async ($, on) => {
-    mock.clock(on); mock.store(on, {})
+    mock.clock(on); mock.store(on, { caps: CAPS })
     const w = world(on, answer)
     w.messages = MESSAGES as never
     await begin($)
@@ -166,7 +166,7 @@ describe('Jev sees the gist of the code', () => {
   })
 
   test('the first time, the person is told once and how to stop it', { options }, async ($, on) => {
-    mock.clock(on); mock.store(on, {})
+    mock.clock(on); mock.store(on, { caps: CAPS })
     const session = mock.session(on)
     world(on, answer)
     on('tool.register', () => ({ value: { tool: 'x' } }) as never)

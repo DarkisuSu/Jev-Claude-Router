@@ -41,6 +41,8 @@ export type PairCost = {
   stays: boolean
   // The model's output list price per million, ordering unknown totals.
   rank?: number
+  // Set when the price is an estimate from another model of the family (`estimated-from <model>`).
+  price?: string
 }
 
 const usd = (n: number) => Math.round(n * 1000000) / 1000000
@@ -133,5 +135,6 @@ export const pairCost = (
     output_basis: output.basis,
     stays,
     rank: price?.output,
+    price: price?.estimatedFrom ? `estimated-from ${price.estimatedFrom}` : undefined,
   }
 }

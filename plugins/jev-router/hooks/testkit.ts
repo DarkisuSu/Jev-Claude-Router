@@ -8,13 +8,6 @@ import type { MessageLike } from './awareness'
 export const FAKE_KEY = 'placeholder-not-a-real-key'
 const HOME = 'C:/fakehome'
 
-export const COMMANDS = [
-  { name: 'speckit-specify', description: 'Create or update the feature specification from a description.', source: 'user' },
-  { name: 'speckit-plan', description: 'Execute the implementation planning workflow.', source: 'user' },
-  { name: 'typesafe:typesafe-ai', description: 'Build AI-powered software with TypeSafe.', source: 'plugin' },
-  { name: 'clear', description: 'Clear the conversation.', source: 'builtin' },
-]
-
 export const MODEL_ROW = {
   key: 'model',
   label: 'Model',
@@ -29,8 +22,6 @@ export const MODEL_ROW = {
 const row = (field: string, value: unknown, kind: string) => ({ key: `jev-router@inline.${field}`, label: field, kind, value, provider: { kind: 'plugin' }, isLocked: false })
 export const PLUGIN_ROWS = [
   row('model_threshold', 0.9, 'number'),
-  row('fits_threshold', 0.5, 'number'),
-  row('skill_routing', true, 'boolean'),
   row('fallback_model', 'opus', 'choice'),
   row('typesafe_api_key', 'secret-not-listed', 'text'),
   row('reset_to_defaults', true, 'boolean'),
@@ -40,8 +31,6 @@ const MANIFEST = JSON.stringify({
   userConfig: {
     typesafe_api_key: { type: 'string' },
     model_threshold: { type: 'number', default: 0.5 },
-    fits_threshold: { type: 'number', default: 0.5 },
-    skill_routing: { type: 'boolean', default: false },
     fallback_model: { type: 'string', default: 'session' },
     reset_to_defaults: { type: 'boolean', default: false },
     ...Object.fromEntries(Object.entries(SHARED).filter(([, spec]) => spec.where === 'page').map(([key, spec]) => [key, { default: spec.default }])),
@@ -50,45 +39,31 @@ const MANIFEST = JSON.stringify({
 
 type Jev = (questions: Record<string, unknown>) => { status: number; body: unknown } | 'hang'
 
-// Jev's request-1 answer. `feasible` maps 'family::effort' to Jev's
-// feasibility; with `questions`, every pair asked and not listed is
-// answered `rest` (0.1: judged unable), as Jev answers every question.
-export const rankWide = (
-  gate: number,
-  top: string,
-  feasible: Record<string, number> = {},
-  questions?: Record<string, unknown>,
-  rest = 0.1,
-) => {
+// Jev's answer: `feasible` maps 'family::effort' to Jev's feasibility; with
+// `questions`, every pair asked and not listed is answered `rest` (0.1: judged
+// unable), as Jev answers every question.
+export const jevAnswer = (feasible: Record<string, number> = {}, questions?: Record<string, unknown>, rest = 0.1) => {
   const pairs: Record<string, number> = {}
   for (const id of Object.keys(questions ?? {})) if (id.startsWith('feasible::')) pairs[id.slice('feasible::'.length)] = rest
   Object.assign(pairs, feasible)
   return {
     model: 'jev-test-1',
-    answers: {
-      which: {
-        type: 'choice',
-        choice: top,
-        probabilities: { [top]: 0.7, 'speckit-plan': 0.2, 'typesafe:typesafe-ai': 0.1 },
-        confidence: 0.6,
-      },
-      names_a_workflow: { type: 'noul', noul: gate },
-      catalog_has_match: { type: 'noul', noul: gate },
-      ...Object.fromEntries(Object.entries(pairs).map(([pair, noul]) => [`feasible::${pair}`, { type: 'noul', noul }])),
-    },
+    answers: Object.fromEntries(Object.entries(pairs).map(([pair, noul]) => [`feasible::${pair}`, { type: 'noul', noul }])),
     usage: { input_tokens: 400, output_tokens: 10 },
   }
 }
 
-export const rerank = (questions: Record<string, unknown>, fitsByName: Record<string, number>) => {
-  const answers: Record<string, unknown> = {}
-  const names = Object.keys(questions).filter(k => k.startsWith('fits::')).map(k => k.slice(6))
-  for (const n of names) answers[`fits::${n}`] = { type: 'noul', noul: fitsByName[n] ?? 0.05 }
-  const best = names.slice().sort((a, b) => (fitsByName[b] ?? 0) - (fitsByName[a] ?? 0))[0] ?? ''
-  const probabilities: Record<string, number> = {}
-  for (const n of names) probabilities[n] = n === best ? 0.8 : 0.2 / Math.max(1, names.length - 1)
-  answers.which = { type: 'choice', choice: best, probabilities, confidence: 0.7 }
-  return { model: 'jev-test-1', answers, usage: { input_tokens: 900, output_tokens: 8 } }
+// What a probe taught: every tier answers and takes an effort, so each is routable (priced ids).
+export const LEARNED_ALL = {
+  caps: {
+    version: '9.9.9',
+    families: {
+      haiku: { id: 'claude-haiku-5-5', ok: true, effort: true, at: '' },
+      sonnet: { id: 'claude-sonnet-5-5', ok: true, effort: true, at: '' },
+      opus: { id: 'claude-opus-5-5', ok: true, effort: true, at: '' },
+    },
+    retryOk: true,
+  },
 }
 
 // $.store answered from a plain object the test can read back.
@@ -121,6 +96,7 @@ export type World = {
   sessionModel?: string
   configRows: ReturnType<typeof row>[]
   status: string[]
+  toasts: string[]
   messages: MessageLike[]
   messageReads: number
   // What git answers when the router asks about the working tree.
@@ -133,12 +109,11 @@ const slash = (path: string) => path.replace(/\\/g, '/')
 
 export const world = (on: On, jev: Jev, extra?: { version?: string; gui?: Record<string, unknown> }): World => {
   const configRows = [...PLUGIN_ROWS.map(r => ({ ...r })), ...Object.entries(SHARED).filter(([, spec]) => spec.where === 'page').map(([key, spec]) => row(key, extra?.gui?.[key] ?? spec.default, spec.kind))]
-  const w: World = { fetches: [], written: new Map(), deletedFiles: [], processRuns: [], sets: [], sessionId: 'test-session', configRows, status: [], messages: [], messageReads: 0 }
+  const w: World = { fetches: [], written: new Map(), deletedFiles: [], processRuns: [], sets: [], sessionId: 'test-session', configRows, status: [], toasts: [], messages: [], messageReads: 0 }
   mock.env(on, { USERPROFILE: HOME })
-  on('command.list', () => ({ value: COMMANDS }))
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('ui.status', ($, e) => { w.status.push(e.text); return { value: undefined } })
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', ($, e) => { w.toasts.push(e.text); return { value: undefined } })
   on('config.list', () => ({ value: [MODEL_ROW, ...w.configRows] as never }))
   on('config.set', ($, e) => {
     w.sets.push({ key: e.key, value: e.value })

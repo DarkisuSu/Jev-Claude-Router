@@ -77,7 +77,7 @@ export const monotonic = (feasible: Feasible): Feasible => {
 // One tier at one effort: Jev's feasibility and the router's cost for it.
 // `usd` is the estimated API-equivalent cost over the horizon (unknown when
 // no price or context is known); `rank` orders unknown costs by list price.
-export type Candidate = { family: Family; effort: Effort; feasible: number; usd?: number; rank?: number }
+export type Candidate = { family: Family; effort: Effort; feasible: number; usd?: number; rank?: number; price?: string }
 
 export type Decision = {
   round: string
@@ -123,7 +123,7 @@ export const decide = (
   round: string,
   feasible: Feasible | undefined,
   routable: readonly Family[],
-  cost: (family: Family, effort: Effort) => { usd?: number; rank?: number },
+  cost: (family: Family, effort: Effort) => { usd?: number; rank?: number; price?: string },
   threshold: number,
   tolerance = 0,
 ): Decision => {

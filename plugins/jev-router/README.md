@@ -1,79 +1,16 @@
 # jev-router
 
-A Claude Code mod that asks TypeSafe Jev on each new prompt two things:
+A Claude Code mod that does one thing at every prompt: it asks TypeSafe Jev whether each Claude model tier, at each reasoning effort, can do the work, costs every pair (cache rebuild and output included) and applies the cheapest one Jev judges able to each main request through `turn.step`. Jev sees the request, short excerpts of the recent conversation, the conversation size, what each tier is known to hold and a summary of the work at hand. You do not choose anything per message.
 
-- Which local skills fit the prompt. It follows the two-request flow in the [Skill Suggestion cookbook](https://docs.typesafe.ai/cookbooks/skill_suggestion).
-- Whether each Claude model tier, at each reasoning effort, can do the work. Jev sees the request, short excerpts of the recent conversation, the conversation size and what each tier is known to hold. The router costs every pair (cache rebuild and output included) and applies the cheapest one Jev judges able to each main request through `turn.step`.
+During the task it also gives Claude a general-purpose decision tool, with system instructions to automatically submit eligible assistant-owned judgments to Jev (see [Automatic decisions during a task](#automatic-decisions-during-a-task)). That feature is independent of model routing.
 
-It also keeps a list of tools Claude wrote for earlier work (see [Saved tools](#saved-tools)) and asks Jev which one, if any, fits the new prompt.
-
-During the task it also gives Claude a general-purpose decision tool, with system instructions to automatically submit eligible assistant-owned judgments to Jev. The questions and options come from the current task, with no fixed list of action categories. This feature is independent of prompt-time skill and model routing.
+The facts the router reasons with (prices, what each tier and effort is described as, the wording of the question to Jev) can be refreshed from Anthropic's own pages without a release: see [Model facts and refreshing them](#model-facts-and-refreshing-them).
 
 Release installation: `/plugin install jev-router --marketplace DarkisuSu/Jev-Claude-Router#main`. Unreleased changes are tested from the local `development` checkout.
 
-## Skill routing
+**What changed in 0.8.0.** Skill routing (the skill index, the gate, `/jev-skills`, `/jev-index`), saved tools (`save_tool`, `/jev-tool`) and the experimental escalation were removed: the router now only chooses model and effort, and the decision tool stays. Settings from those features that are still stored are ignored without an error, and the status page lists them once. Saved-tool lists left in the store by earlier versions are dropped by `/jev-data clear learned`; script files an assistant saved were never touched by this and stay where they are.
 
-1. **Index.** The router reads its skill list from `$.command.list()`, keeping only user and plugin entries. It adds each skill's full description from its SKILL.md in the project's `.claude/skills` folders, `~/.claude/skills` (synced skills included) and installed plugins. Run `/jev-index` to see the list.
-2. **rank_wide.** One Choice question ranks every skill. Two separate yes/no (Noul) questions open the gate, each answered over the skills listed in the state (`available_skills`): does the request itself name a skill, command, tool or workflow (`names_a_workflow`), and does a listed skill do what it asks (`catalog_has_match`). The larger answer is the gate score; if it is below `gate_threshold` (0.5) the result is no match. Asking about the installed skills, rather than about the kind of task, is what lets a request like "plan this with speckit" through.
-3. **rerank.** The top `shortlist_size` skills (6) are judged again, each with its own `fits::<name>` Noul. Jev reads only each skill's name and full description, never the SKILL.md body; saved tools are described to Jev the same way, by name and description.
-4. **Select.** The fits threshold (`fits_threshold`, 0.5) is the confidence cut-off: every shortlisted skill that reaches it is recommended, best first, with no count limit. TypeSafe publishes no general default and advises tuning thresholds on your own data; the gate's 0.5 is the point where yes and no are equally likely.
-
-**No match, error, timeout or no key:** the prompt goes on with nothing added, so Claude's own skill behaviour stands.
-
-**Switching it off.** `Skill selection` on the settings page (or `/jev-model skills on|off`) is separate from model routing. Off, the skill index is not built, no skill is ranked, gated or suggested, and the prompt-time request to Jev carries the model questions alone (the round's reason is `skill-routing-off`). With model routing off as well, there is no prompt-time Jev call; the decision tool can still make its own calls. `Router enabled` stops all three features.
-
-**What Claude is given.** Jev only filters; reading a skill is left to Claude Code. The prompt gets a `<skill_relevance>` block with the name and description of each skill Jev kept, and says they are the result of that screening, not the full list. This is what Claude Code's own skill listing shows, narrowed to the skills Jev chose; Claude still decides, and loads the one that fits natively with the Skill tool. Every hint carries the descriptions again, since it is what Claude chooses from for that request.
-
-**Load tracking:** a `tool.call` hook on the Skill tool records real native loads, with `skill.prompt` as a second source. Each turn's log entry marks every routed skill `native-loaded` or `not-loaded`.
-
-## How a skill or a saved tool reaches Claude
-
-Jev picks while the prompt is sent (the `prompt.submit` hook), and the picks ride beside the message: `<skill_relevance>` and `<tool_relevance>` blocks (names and descriptions of what Jev kept). Model and effort are chosen in the same request. Nothing depends on Claude calling anything, and nothing is refused: Jev screens every user message before Claude sees it, so Claude gets the result, not the list. Skill selection and saved-tool selection each work this way whenever they are on.
-
-The status line names what was chosen, for example `jev: model sonnet/high · skill speckit-plan · tool csv_to_json` (the model always; `skill` and `tool` appear only while those experimental selections are on, and read `none` when nothing was chosen; a Jev error adds `Jev error: <reason>`. While nothing can work, the line says why instead: `not working: no TypeSafe API key (set it in /plugin)` or `not working: router disabled in settings`. The same line is added to the conversation as a notice the model does not read, unless `chat_notice` is off).
-
-**`/jev-skills opt`** trims Claude's skill listing, the part of every request that lists the skills and is most of what skills cost in tokens. It writes two things to the project's `.claude/settings.local.json` (the file is yours, usually kept out of Git): `skillListingMaxDescChars` set to 100, so Claude Code cuts every listed description (project, plugin, synced and built-in skills alike) to 100 characters, and `skillOverrides` `name-only` for the project's own skills. Claude then sees every skill by name and a short description, and the hint gives the full description of the few Jev kept. The skills stay loadable by name, and Claude Code loads the full text when Claude asks for it. `/jev-skills opt off` takes back only what it wrote; a cap you set yourself (in that file or in your user settings) and a skill you set to another value are left alone, and nothing is written if the file is not valid JSON. It takes effect in a new session; `/jev-skills` alone shows the state. **Reminder:** at every session start, while the listing is not trimmed (no cap, or a project skill in full), the router says so with a toast and a notice in the conversation, naming `/jev-skills opt`; it writes nothing itself. Turn it off with `skill_trim_hint`.
-
-**Asking Jev during the work.** The plugin ships the skill `jev-router:ask-jev` and the `decide` tool. The skill tells Claude it **may** hand a narrow decision within its own authority to Jev (a Choice, a yes/no probability or a Score), including whether a step belongs to the task the user asked for. It is a suggestion: no tool is required before another and no call is refused. The skill costs one short entry in Claude's skill listing; Jev does not index it.
-
-## What the listing still costs
-
-Claude Code adds a skill listing (each skill's name and description) to every request, and that listing is most of what skills cost in tokens. The router cannot remove it, only shorten it, and only through Claude Code's own settings, which `/jev-skills opt` writes:
-
-- `skillListingMaxDescChars` cuts each listed description, for every skill (project, plugin, synced and built-in). This is where most of the tokens are.
-- `skillOverrides` `name-only` drops a project skill's description altogether. It covers personal and project skills, not plugin ones (turn those off with `/plugin`).
-- No setting empties the listing: Claude Code always carries every skill's name. The settings that hide a skill from Claude (`disable-model-invocation`, `skillOverrides` set to `off` or `user-invocable-only`) also stop Claude loading it, which would defeat Jev picking one for Claude to use.
-
-A mod hook could rewrite the listing instead, but the `prompt.*` events (`prompt.attachment`, `prompt.section`, `prompt.context`, `prompt.compose`) were never raised in the VS Code extension or in `claude -p`, on a Team account; in the interactive terminal they were. The Claude Code docs say mod hooks run on all of these surfaces, so this is a discrepancy to report, not a rule. The router registers no hook on them; what the router adds goes beside the user's message (`prompt.submit`), which does run everywhere.
-
-A mod cannot change Claude Code's settings for you, and the router does not write them behind your back: `/jev-skills opt` writes only when you run it.
-
-For these skills Jev's pick is added beside the listing, not instead of it, and Claude can still load any of them by name.
-
-## Saved tools
-
-Claude often writes a script for a piece of work (a converter, a check, a report). When the same kind of work comes again, it can start from that script instead of rewriting it.
-
-**Saving.** With `tool_save` on, Claude gets a `save_tool` tool and a system instruction: when it notices repeated work, or writes a script a similar task will want again, it saves it with a name, a one-line description of the kind of task it solves, how to run it, and the file's absolute path. Before saving, the router checks the file exists and asks Jev one Noul, judged from the description alone (no code or file content is sent): will this tool serve a different future task of the same kind? Below `tool_save_threshold` (0.5) the save is declined; if Jev cannot be reached, the save goes ahead; with the threshold at 0, Jev is not asked. Saving a name again updates it. A description or usage holding a credential-like value or a code block is refused, not rewritten.
-
-**What is kept.** A pointer: name, description, usage, path, scope, who saved it, and use counts. Never the file's content. The lists live in Claude Code's plugin store, not in the project or in Git: one per project (keyed by a hash of the project folder) and one global. Past `tool_max` (50) per scope, the least recently used tool an assistant saved goes.
-
-**Whose tool it is.** Every entry records its origin. What an assistant saved with `save_tool` is a cache of its own work: it is marked "saved by an assistant" in the hint, can be cleared in bulk, and its script file is deleted with it. What you register with `/jev-tool add <name> <absolute path> [project|global] <what it does>` is yours: marked "registered by the user", not judged by Jev, not counted against `tool_max`, left alone by every bulk clear and eviction, and its file is never deleted by the plugin. An assistant's save never replaces a tool of yours with the same name, and is declined if the list is full of your own tools. Only `/jev-tool clear <name>` removes one of yours, and that removes the entry, not the file.
-
-**Choosing.** With `tool_routing` on and at least one saved tool, request 1 also asks, as for skills, a yes/no question over the saved tools listed in the state (`tool_has_match`: does one of them do what the request asks) and a Choice, `tool_which`, among the project's tools and the global ones (a project tool hides a global one of the same name). If the yes/no answer reaches `tool_threshold` (0.5), the best-fitting tool is suggested beside the prompt, if its file still exists:
-
-```
-<tool_relevance source="jev-router (TypeSafe Jev)">
-A tool saved from earlier work may fit this request. An assistant wrote it: read the file before running it, run it only if it fits, and ignore this hint otherwise. Normal permission checks apply.
-- csv_to_json (project): Converts CSV exports to JSON
-  run: python tools/csv_to_json.py in.csv out.json
-  file: C:/work/tools/csv_to_json.py
-</tool_relevance>
-```
-
-Nothing runs by itself: Claude decides, and its own permission checks apply. A shell command that names a suggested tool's file counts as a use. The round log records how many tools were offered, which were picked (name, scope, probability) and how many were skipped because the file was gone; never descriptions or paths.
-
-**Managing.** `/jev-tool` lists both layers (your own marked `[yours]`) and flags missing files; `/jev-tool show <name>`, `/jev-tool add …`, `/jev-tool clear <name|all|missing> [project|global]`, `/jev-tool on|off` (selection) and `/jev-tool save on|off`. `clear all` and `clear missing` take only what assistants saved. Clearing an assistant's tool also deletes its script file when no saved-tool list still refers to it (so a file you also registered survives); add `--keep-files` to keep the files (see [Logs](#logs) for `/jev-data`).
+**The status line** names what was chosen, for example `jev: model sonnet/high` (a Jev error adds `Jev error: <reason>`). While nothing can work, the line says why instead: `not working: no TypeSafe API key (set it in /plugin)` or `not working: router disabled in settings`. The same line is added to the conversation as a notice the model does not read, unless `chat_notice` is off.
 
 ## Automatic decisions during a task
 
@@ -95,15 +32,17 @@ These are the [TypeSafe primitives](https://docs.typesafe.ai/primitives). The to
 
 **Information sent.** Claude explicitly supplies relevant evidence; the plugin does not read files or attach the transcript on behalf of this tool. Common credential fields and credential patterns, including the configured key, are redacted on a best-effort basis throughout state, authority and question descriptions. `jev_context_enabled` controls the existing prompt-time excerpts, not this explicitly supplied decision state. Decision logs hold only outcome, question/uncertainty counts, threshold and duration; they contain no state, authority, questions, option ids or answers.
 
-**Controls and limits.** Turn this feature off in the settings page or with `/jev-model set decision_routing false`; restore it with `true` and reload the plugin if its tool is not yet listed. Set the threshold with `/jev-model set decision_confidence_threshold <value>` (0.5–1). Skill selection and model routing retain their own controls; model `dry-run` applies only to model rewriting, so decision calls still contact Jev. Asking Jev depends on Claude following the system instructions or the `ask-jev` skill (where a host does not raise the `prompt.*` events, only the tool description and the skill reach Claude): mods cannot observe every internal reasoning decision, so the feature does not guarantee every eligible decision is submitted. The tests verify the interface and hooks with mocked Jev replies, not real-model adherence or judgment quality.
+**The `ask-jev` skill.** The plugin ships the skill `jev-router:ask-jev`. It tells Claude it **may** hand a narrow decision within its own authority to Jev (a Choice, a yes/no probability or a Score), including whether a step belongs to the task the user asked for. It is a suggestion: no tool is required before another and no call is refused. The skill costs one short entry in Claude's skill listing.
+
+**Controls and limits.** Turn this feature off in the settings page or with `/jev-model set decision_routing false`; restore it with `true` and reload the plugin if its tool is not yet listed. Set the threshold with `/jev-model set decision_confidence_threshold <value>` (0.5–1). Model routing keeps its own controls; model `dry-run` applies only to model rewriting, so decision calls still contact Jev. Asking Jev depends on Claude following the system instructions or the `ask-jev` skill (where a host or an organization's managed settings do not pass the `prompt.*` events on, only the tool description and the skill reach Claude): mods cannot observe every internal reasoning decision, so the feature does not guarantee every eligible decision is submitted. The tests verify the interface and hooks with mocked Jev replies, not real-model adherence or judgment quality.
 
 ## Model routing
 
 ### What Jev is asked
 
-Jev judges one thing per question: whether a tier at an effort can do the work. The router does the cost arithmetic and picks. The questions ride the same rank_wide request as the skill ranking, so model routing adds no Jev call.
+Jev judges one thing per question: whether a tier at an effort can do the work. The router does the cost arithmetic and picks. All the questions go in one request, so model routing costs one Jev call per message.
 
-**How a tier and an effort are described to Jev** follows Anthropic's guidance for Claude Code ("Claude model and effort level in Claude Code"): the model is how capable, the effort is how thorough. A larger tier is for subtle bugs, unfamiliar domains, architecture decisions and ambiguous work; a smaller one is for precisely described edits, mechanical changes and routine work, where it is also cheaper. Effort covers all the work, not only the thinking: how much is read, how much is checked, how far it goes before it reports back. The state carries one short text (`routing_context.judging`) that says so, and the default descriptions of the three tiers and five efforts are worded that way (change them with `/jev-model set model_<tier>` and `effort_<level>`). The wording was tuned against the real Jev: a precisely described rename must still rate feasible for the smallest tier at low effort, and a cross-layer design question must not, which a longer text or a low effort described as "would rather ask for more context" broke. **Fable.** The article names a tier above Opus, the most capable and the most expensive, saved for work the others cannot finish at any effort. The Model row lists it at initialization (`fable`, `fable[1m]`), so the router sees it, but it is routed only when `Route to Fable` (`fable_routing`) is on, and that is off by default: on some accounts it needs usage credits beyond a subscription (here it answers "Fable 5.1 requires usage credits"), and the router could not tell. Off, it is never asked about, probed or used, and `/jev-model probe` says so. On, it is a fourth tier like the others: asked about, probed on first use and ordered last. Its price is not in the router's table, so its cost is unknown and an unknown cost sorts after every known one: Fable runs only when no cheaper pair is judged able, or when Jev judges after trouble that a larger model is needed.
+**How a tier and an effort are described to Jev** follows Anthropic's guidance for Claude Code ("Claude model and effort level in Claude Code"): the model is how capable, the effort is how thorough. A larger tier is for subtle bugs, unfamiliar domains, architecture decisions and ambiguous work; a smaller one is for precisely described edits, mechanical changes and routine work, where it is also cheaper. Effort covers all the work, not only the thinking: how much is read, how much is checked, how far it goes before it reports back. The state carries one short text (`routing_context.judging`) that says so, and the default descriptions of the three tiers and five efforts are worded that way (change them with `/jev-model set model_<tier>` and `effort_<level>`). The wording was tuned against the real Jev: a precisely described rename must still rate feasible for the smallest tier at low effort, and a cross-layer design question must not, which a longer text or a low effort described as "would rather ask for more context" broke. **Fable.** The article names a tier above Opus, the most capable and the most expensive, saved for work the others cannot finish at any effort. The Model row lists it at initialization (`fable`, `fable[1m]`), so the router sees it, but it is routed only when `Route to Fable` (`fable_routing`) is on, and that is off by default: on some accounts it needs usage credits beyond a subscription (here it answers "Fable 5.1 requires usage credits"), and the router could not tell. Off, it is never asked about, probed or used, and `/jev-model probe` says so. On, it is a fourth tier like the others: asked about, probed on first use and ordered last. Its price is not in the router's table (and no other tier's price can stand in for it), so its cost is unknown unless a refresh or `/jev-model facts price` supplies one, and an unknown cost sorts after every known one: Fable runs only when no cheaper pair is judged able.
 
 **A probe that taught nothing is not repeated every session.** The first message of a session waits (up to `probe_wait_ms`) for the probes it starts. A family that was probed and has not taught its id is not probed again for 24 hours when other families are routable, so one that cannot answer here cannot hold every session's first message for the whole wait (`/jev-model probe` still tries it, and `/jev-data clear learned` forgets the memory).
 
@@ -149,15 +88,6 @@ Only when all of these hold. Otherwise the step goes as the engine resolved it, 
 **Within a turn.** The decision is bound to the turn at `turn.start`, and the first main step resolves the final model and effort. Every later step of that turn, tool loops included, reuses it, so a turn never switches back and forth. A prompt typed during a running turn joins that turn and keeps its decision.
 
 **Failure.** If a routed request fails, the target is marked failed for the session and the rest of the turn is pinned to the session model. If the probe confirmed that a failed step can be sent again, and nothing had streamed yet, the step is resent on the session's own model.
-
-### Escalating when the work goes wrong (experimental)
-
-Jev chooses the model and effort once, when the prompt is sent. When the work then goes badly inside the turn, the router can raise the pair for the steps that follow, without waiting for the next message. It watches the tool calls of the turn; the counting happens here. Only when trouble shows does the router ask Jev, once, what to change.
-
-- **What counts as trouble.** Failed `Bash`, `PowerShell`, `Edit` or `Write` calls in a row (`escalate_failures`, 3); the same command or file operation failing again (`escalate_repeats`, 3). A failed `Read`, `Grep` or search is ordinary searching and counts for nothing, and neither does a call you refused. Editing one file again and again is not counted either: while features are being built that is ordinary progress, so it says nothing about trouble.
-- **What it does.** Jev decides which way to go, with Anthropic's diagnosis in the question: if the model had the context and clearly tried but was still wrong, a larger model (the next family, only one seen answering with its full id, started at `high`); if it did not try hard enough (skipped a file, did not run the tests, did not double-check), more effort (the next level); if the failures are ordinary and the work is moving, no change. Jev is offered only the options that exist (no larger model known, or effort already at `max`, leaves that one out) and sees the request, the counts and, as far as the sharing switches above allow, the recent tool activity, the end of the failed outputs and the code at hand. With no answer in five seconds, or none that can be read, the cheaper rung (more effort) is taken. The step log's `escalation` field records the trigger, who decided (`jev` or `fallback`) and Jev's probabilities. The rung becomes the floor for the rest of the turn: later steps are never lower. After an escalation the evidence starts over, and a turn climbs at most `escalate_max` (2) rungs. A new message starts clean and Jev judges it again.
-- **The switch.** `escalation` on the settings page: `off`, `dry-run` (the default: the step log's `escalation` field shows what it would have done and nothing is changed) or `on`. Switching also needs `model_routing` `on`. When it switches, the status line says `escalated to <family>/<effort> · <trigger>`.
-- **Limits.** The thresholds are first guesses with no data behind them; read the log in `dry-run` before turning it on. A trouble that is not a failed call (a wrong approach that runs without error) is not seen.
 
 ### Measured choices (v0.7.1, 2026-11-03)
 
@@ -260,19 +190,53 @@ Conversation cache facts, actual-answer tracking and final plans stay in session
 
 ### Prices
 
-`cache.ts` contains a standard-API price snapshot checked on **2026-10-14** against [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing), including Haiku 5.5's over-100k-token rates and the 0.05× cache-read rate of Opus 5.5 and Sonnet 5.5. Prices only describe observed full ids; routing targets still come only from Claude Code's available models and learned ids. Unknown versions or special variants get no price rather than an old family rate. Below a model's minimum cacheable length, input is costed at the uncached rate; the per-model minimums in `cache.ts` have **not** been checked against the current Prompt caching page. Update the snapshot when official rates change.
+Where a model's price comes from, in this order, with the source shown by `/jev-model facts`:
+
+1. **Set by you**: `/jev-model facts price <model id> <input> <output> [cache read]` (USD per million tokens). A refresh never overwrites it.
+2. **A refresh**: prices stored by [the refresh](#model-facts-and-refreshing-them), each with the page it came from and the date.
+3. **The built-in snapshot** in `cache.ts`, checked on **2026-10-14** against [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing), including Haiku 5.5's over-100k-token rates and the 0.05× cache-read rate of Opus 5.5 and Sonnet 5.5.
+4. **An estimate**: a model with none of the above is costed like the latest known model of its own family (a new Sonnet like the newest priced Sonnet), never from another family. The estimate is never silent: the round log marks the candidates `price: estimated-from <model>`, a toast and a notice in the conversation say it once per model, and the status page and the refresh reminder name it. A family with no known price at all (Fable) gets no estimate, so its cost stays unknown.
+
+Prices only describe observed full ids; routing targets still come only from Claude Code's available models and learned ids. Special variants (`[1m]`, fast, plan) get no price, and long-context rates a model does not have are not guessed. Below a model's minimum cacheable length, input is costed at the uncached rate; the per-model minimums in `cache.ts` have **not** been checked against the current Prompt caching page.
 
 This is a relative **API-equivalent resource proxy**, not measured subscription quota, a Claude bill, or a promise of savings. The router never adds an Anthropic key, changes credentials, rewrites requests beyond `model` and `effort`, or calls paid Anthropic APIs.
 
 The step log also keeps the older switching estimate for a model change (`cache_advice`: premium and break-even against the last observed request) for reference; it does not affect the pick.
 
+## Model facts and refreshing them
+
+Four kinds of facts can change without a release. They are kept in `$.store` (key `facts`) and each item records where it came from (a URL on an Anthropic domain), the date and who set it (a refresh, or you):
+
+| Item | What it is |
+|---|---|
+| `price:<model id>` | Input, output, cache read and cache write prices per million tokens, and a second rate above 100k tokens where a model has one |
+| `tier:<family>` | What Jev is told a tier can do (replaces the built-in text) |
+| `effort:<level>` | What Jev is told an effort gives. Effort lists and levels read from the web are marked "documented, unverified": the router still learns which model really takes an effort from the engine |
+| `template:feasible` | The wording of the question about each tier and effort, with the placeholders `{family}`, `{effort}`, `{description}` and `{effortDescription}` and no others |
+
+**Precedence.** What you set (`/jev-model set model_haiku …`, `/jev-model facts price …`) beats a refresh, a refresh beats the built-in text and prices. A refresh cannot overwrite what you set; the result names what it left alone.
+
+**Refreshing.** Routing is automatic; refreshing is something you start. Run `/jev-router:refresh-models` (a skill; `/jev-model refresh` prints this line). Claude calls `get_model_facts` to see what is missing, reads **only Anthropic's own pages** (`anthropic.com`, `claude.com`, `claude.ai`, `platform.claude.com`, `docs.claude.com`, `code.claude.com`) with WebFetch, and stores what they say with `set_model_facts`, then shows you the diff. The plugin itself never fetches anything from the web.
+
+`set_model_facts` checks everything before it stores anything, and one error stores nothing:
+
+- the source is an https URL on an Anthropic domain (a subdomain is fine; a look-alike is not);
+- model ids are known families (`claude-haiku|sonnet|opus|fable-…`), prices are in sane ranges (input above 0 and at most 100, output at least input, cache read about 5% to 15% of input, cache write 1.25× and 2× of input);
+- tier descriptions say what the tier **can** do and are refused if they say what it is "reserved for" or "only for" (such wording once made Jev rate Opus below Sonnet in nearly every round), at most 500 characters each; the template at most 2000 and with only the four placeholders, both descriptions required.
+
+Tier and effort descriptions and the template are proposals: the skill shows them to you before you rely on them, and `/jev-model facts rollback` undoes the last change (the previous version is always kept; a second rollback redoes it).
+
+**A reminder, not a nag.** The plugin cannot see Anthropic's site, so it detects locally that a refresh is worth running: a model Claude Code lists or that was seen answering has no price, a listed family has no price at all, or the stored facts (or the built-in snapshot) are older than `facts_stale_days` (30). Once per session it shows a toast and the status page gets a line naming what is missing (for example `claude-xxx has no price`) and `/jev-router:refresh-models`; one log line of names and numbers is written. It never touches the network and never blocks routing. Turn it off with `refresh_reminder` (settings page); running a refresh that prices the model clears it.
+
+**Not verified by the tests.** Whether Claude, running the skill, can call the plugin's tools in every host. The tools register like `decide` does, and the tests drive them as a tool call and check what they store; only running the skill for real shows that.
+
 ## Facts Jev judges with
 
 ### Recent context
 
-With `jev_context_enabled` on (default), Jev gets up to `jev_context_chars` (12000) characters from the last `jev_context_messages` (16) user and assistant messages. The same excerpts serve every question in the request: skills, saved tools and the model and effort feasibility. Tool calls and results, subagent text, slash commands, router notes, code blocks and skill bodies are left out. The TypeSafe key, `Bearer` tokens, private keys and `password=`/`api_key=`-style values are redacted before sending. Excerpts go to `api.typesafe.ai` with the prompt; they are never logged.
+With `jev_context_enabled` on (default), Jev gets up to `jev_context_chars` (12000) characters from the last `jev_context_messages` (16) user and assistant messages. The same excerpts serve every feasibility question in the request. Tool calls and results, subagent text, slash commands, router notes, code blocks and skill bodies are left out. The TypeSafe key, `Bearer` tokens, private keys and `password=`/`api_key=`-style values are redacted before sending. Excerpts go to `api.typesafe.ai` with the prompt; they are never logged.
 
-**How the budget is spent.** The budget is used in full: a short message keeps all of its text and the long ones share the rest, shortest first. A message that has to be cut keeps its start and its end (an answer's conclusion is usually in its last lines), marked with ` … `. The prompt and the excerpts share one state budget of 24000 characters (`STATE_CHAR_BUDGET`): Jev 1.13 takes 32k tokens for the state plus its longest question, a character can be a whole token (CJK, code), and the longest question (the skills) takes a share. The prompt is held to `max_prompt_chars` (4000) and the excerpts to what it leaves, 3000 characters being kept back for the routing facts. Only one model is offered (`jev-1.13.0`; `jev-latest` and `jev-preview` point to it), at $0.042 per million input tokens, so a full request costs a fraction of a cent. More conversation also means more of it leaves your machine for `api.typesafe.ai`: lower `jev_context_chars` to share less, or turn `jev_context_enabled` off.
+**How the budget is spent.** The budget is used in full: a short message keeps all of its text and the long ones share the rest, shortest first. A message that has to be cut keeps its start and its end (an answer's conclusion is usually in its last lines), marked with ` … `. The prompt and the excerpts share one state budget of 24000 characters (`STATE_CHAR_BUDGET`): Jev 1.13 takes 32k tokens for the state plus its longest question, a character can be a whole token (CJK, code), and the questions take a share. The prompt is held to `max_prompt_chars` (4000) and the excerpts to what it leaves, 3000 characters being kept back for the routing facts. Only one model is offered (`jev-1.13.0`; `jev-latest` and `jev-preview` point to it), at $0.042 per million input tokens, so a full request costs a fraction of a cent. More conversation also means more of it leaves your machine for `api.typesafe.ai`: lower `jev_context_chars` to share less, or turn `jev_context_enabled` off.
 
 ### Context size
 
@@ -308,7 +272,7 @@ The request carries them as `routing_context.work`, with a note that they may be
 
 **Automatic probe.** With `auto_probe` on (default), the router probes without being asked: when a turn starts and a listed family's id or effort support is not known on this Claude Code (first use, or after an update), and when a routed request to a family fails (its id may have changed). Each family is probed at most once per load, with one tiny background subagent; a toast says so. The resend check is never armed automatically, since it sends a request meant to fail. A probe subagent's reply ("OK") would enter the conversation as another session's message and start a turn of its own, so it is dropped with one line, `jev-router: model probe finished`. Model routing `off` probes nothing.
 
-**Probing comes first.** A message that needs a probe does not go on until the probe ends. The order is: probe, then Jev chooses the model, then the conversation, then a skill or tool where one applies. When a family is unknown at the first message, the router starts its probe subagent and waits (the status line says `jev: probing sonnet before choosing a model`) until the family's id and effort support are learned, at most `probe_wait_ms` (20000 ms; 0 does not wait and probes at the turn as before). Then Jev is asked and the model chosen. If a routed request fails, it goes back to the probe: the family is probed again and waited for, then the same pair is asked again with the id just learned, up to two probes; after that the fallback model carries on. A failed request is asked again only where the resend check has passed and nothing was streamed yet; otherwise the family is probed and the fallback is used straight away. Probing relies on the probe subagent's steps reaching the router while the message waits; if they never do (an engine that holds the message until the hook returns), the wait runs out once and the message goes on.
+**Probing comes first.** A message that needs a probe does not go on until the probe ends. The order is: probe, then Jev chooses the model, then the conversation goes on. When a family is unknown at the first message, the router starts its probe subagent and waits (the status line says `jev: probing sonnet before choosing a model`) until the family's id and effort support are learned, at most `probe_wait_ms` (20000 ms; 0 does not wait and probes at the turn as before). Then Jev is asked and the model chosen. If a routed request fails, it goes back to the probe: the family is probed again and waited for, then the same pair is asked again with the id just learned, up to two probes; after that the fallback model carries on. A failed request is asked again only where the resend check has passed and nothing was streamed yet; otherwise the family is probed and the fallback is used straight away. Probing relies on the probe subagent's steps reaching the router while the message waits; if they never do (an engine that holds the message until the hook returns), the wait runs out once and the message goes on.
 
 **Effort levels.** The five levels Claude Code names (`low`, `medium`, `high`, `xhigh`, `max`) are fixed in `model.ts`, and Jev judges every routable tier at every one. Claude Code silently lowers a level a model does not take, and a mod cannot learn which a model takes: a probe on Claude Code 2.1.296 showed that a subagent's step carries the level asked whatever the model, and that no classic event reports the level applied for a subagent `$.agent.spawn` started. So a pair Jev judges at `xhigh` or `max` may actually run one level lower, and it is costed at the level asked. Because the cheapest able pair runs, a higher level is chosen only when no cheaper pair is judged able, or when it is clearly likelier (by 0.05 or more) among pairs of nearly the same cost.
 
@@ -322,22 +286,16 @@ The settings page holds the settings people change:
 | Router enabled | on |
 | Write log | off |
 | Reset all settings to defaults | off |
-| Skill selection (experimental) | off |
-| Tool selection (`tool_routing`, experimental) | off |
-| Let Claude save tools (`tool_save`) | on |
-| Tool selection threshold (`tool_threshold`) | 0.5 |
-| Tool save threshold (`tool_save_threshold`) | 0.5 |
 | Automatic decisions (`decision_routing`) | on |
-| Gate threshold | 0.5 |
-| Fits threshold | 0.5 |
 | Model routing | dry-run |
 | Share a summary of the work with Jev (`work_summary`, experimental) | on |
 | Share the gist of the code with Jev (`code_snippets`, experimental) | on |
 | Route to Fable (`fable_routing`) | off |
-| Escalate when the work goes wrong (`escalation`, experimental) | dry-run |
 | Fallback model | session |
 | Feasibility threshold | 0.5 |
 | Share recent context with Jev (`jev_context_enabled`) | on |
+| Show choices in the conversation (`chat_notice`) | on |
+| Remind me to refresh model facts (`refresh_reminder`) | on |
 
 The rest are kept off the page, saved in `$.store`, and changed with `/jev-model set <name> <value>`. They apply at once:
 
@@ -353,23 +311,21 @@ The rest are kept off the page, saved in `$.store`, and changed with `/jev-model
 | `cost_tolerance` | 0.03 | 0 to 0.5 (share of the cheapest feasible cost) |
 | `auto_probe` | true | true / false |
 | `probe_wait_ms` | 20000 | 0 to 120000 ms the first message waits for a probe |
-| `tool_max` | 50 | 1 to 200 saved tools per scope |
+| `facts_stale_days` | 30 | 1 to 365 days before the refresh reminder says the facts are old |
 | `decision_confidence_threshold` | 0.6 | 0.5 to 1 |
 | `jev_context_chars` | 12000 | 0 to 20000 |
 | `jev_context_messages` | 16 | 1 to 40 |
 | `jev_model` | jev-latest | 1 to 64 characters |
 | `timeout_ms` | 9000 | 1000 to 9000 |
 | `max_prompt_chars` | 4000 | 200 to 20000 |
-| `shortlist_size` | 6 | 1 to 12 |
 
-Each setting has one home and is read from it alone. `/jev-model unset <name>` restores one default; `/jev-model defaults` (or the reset switch) restores both homes and keeps the API key. All defaults are starting points, not measured optimums.
+Settings of removed features (skill selection, saved tools, escalation: `skill_routing`, `gate_threshold`, `fits_threshold`, `skill_trim_hint`, `tool_*`, `escalation`, `escalate_*`, `shortlist_size`) are ignored if they are still stored; the status page lists them once, and they can be deleted from the settings file. Each setting has one home and is read from it alone. A tier or effort description or the question template you did not set yourself comes from the last refresh, if there is one, else from the built-in text. `/jev-model unset <name>` restores one default; `/jev-model defaults` (or the reset switch) restores both homes and keeps the API key. All defaults are starting points, not measured optimums.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/jev-model` | Status: mode, threshold, routable models, probe results, cost basis, last step |
-| `/jev-model skills` / `skills on` / `skills off` | Shows or saves `skill_routing`, the skill selection switch |
+| `/jev-model` | Status: mode, threshold, routable models, probe results, cost basis, model facts and any refresh suggestion, ignored old settings, last step |
 | `/jev-model on` / `dry-run` / `off` | Saves `model_routing`. `off` restores Claude Code's own behaviour, because the router never changes `/model` or settings |
 | `/jev-model cache` | Shows the cache and cost settings |
 | `/jev-model fallback <session\|haiku\|sonnet\|opus>` | Saves the fallback model used when Jev gives no answer |
@@ -379,12 +335,12 @@ Each setting has one home and is read from it alone. `/jev-model unset <name>` r
 | `/jev-model probe` | Learns each family's full id and effort support through tiny subagents |
 | `/jev-model reset` | Clears learned ids and this session's failed models |
 | `/jev-model models` | Shows the models this Claude Code lists and which are routable |
-| `/jev-skills` | Shows whether the skill listing is trimmed: the description cap, and how many project skills are sent as a name only |
-| `/jev-skills opt` / `opt off` | Trims Claude's skill listing (descriptions cut to 100 characters, project skills to a name), or takes back only what it wrote |
+| `/jev-model facts` | Lists the stored facts with source, date and who set each |
+| `/jev-model facts rollback` / `clear` | Goes back to the version before the last change (again to redo it) / removes every stored fact (the built-in snapshot stands) |
+| `/jev-model facts price <model id> <input> <output> [read]` | Sets a price yourself (USD per million tokens); a refresh leaves it alone |
+| `/jev-model refresh` | Says to run the skill `/jev-router:refresh-models`; it fetches nothing itself |
 | `/jev-log` | Shows the last 20 log lines; `/jev-log clear [today|all]` empties today's or every dated log file |
-| `/jev-data` | Shows local Jev data; clear logs, learned routing data, saved-tool indexes, or all of those |
-| `/jev-index` | Shows the skill index |
-| `/jev-tool` | Saved tools: list, show, add (your own), clear (assistant-saved ones, script files too unless `--keep-files`), on/off, save on/off |
+| `/jev-data` | Shows local Jev data; clear logs, learned routing data, or both (model facts are cleared with `/jev-model facts clear`) |
 
 ## Logs
 
@@ -392,21 +348,19 @@ Logging is **off by default**. Turn on `Write log` in the plugin settings to rec
 
 Logs go to `~/.claude/plugins/data/jev-router-jev-local/logs/YYYY-MM-DD.jsonl` (UTC dates). Each line has one of these types:
 
-- `round`: Jev's skill answers, `jev_feasible` per tier and effort, `candidates` (every pair with its feasibility and cost parts, cheapest first), `cost_basis` (context size, cache status, cache lifetime source, horizon and where it came from, tolerance, output sample count and median per effort), the `decision` (pair, `how`, cost, threshold), recent-context metadata (source, message count, length; never the text), and each Jev call's status, latency and token counts.
+- `round`: `jev_feasible` per tier and effort, `candidates` (every pair with its feasibility and cost parts, cheapest first), `cost_basis` (context size, cache status, cache lifetime source, horizon and where it came from, tolerance, output sample count and median per effort), the `decision` (pair, `how`, cost, threshold; a candidate whose price is an estimate carries `price: estimated-from <model>`), recent-context metadata (source, message count, length; never the text), and each Jev call's status, latency and token counts.
 - `step`: the model and effort a request came with, Jev's recommended pair, the final recommendation, what was sent, the model the API reported answering, reasons and fallback. `observed_usage` holds actual counters or null; `cache_advice` holds the estimated cache state and, when calculable, the older switching estimate for a model change.
-- `load`, `turn`, `probe`, `session`, `reset`.
+- `probe`, `session`, `reset`.
+- `facts`: a refresh or your change stored items (names only); `reminder`: a refresh was suggested, with the reasons (`no-price:<model>`, `no-price-family:<family>`, `stale:<days>d`).
 - `decision`: typed-decision outcome, question count, uncertain count, threshold and duration only.
 
-The log never holds the API key, request headers, prompt text, excerpt text or skill text.
+The log never holds the API key, request headers, prompt text or excerpt text.
 
 `/jev-log clear` empties the current UTC day's log; `/jev-log clear all` empties all dated Jev log files. `/jev-data` shows the local data categories and supports:
 
 - `/jev-data clear logs [today|all]` (defaults to all dated logs).
-- `/jev-data clear learned` removes learned model capabilities, output samples and turn lengths, and resets this session's temporary routing facts.
-- `/jev-data clear tools [project|global|all] [--keep-files]` removes the saved-tool index entries assistants saved (defaults to all projects and global) and deletes their unshared script files. Tools you registered with `/jev-tool add` are kept, files included. Use `--keep-files` to preserve the scripts too.
-- `/jev-data clear all [--keep-files]` clears logs, learned data, assistant-saved tool indexes and their unshared script files together; your own registered tools stay. Use `--keep-files` to preserve the scripts.
-
-`/jev-tool clear <name|all|missing> [project|global] [--keep-files]` offers the same cleanup for selected tools (`all` and `missing` skip yours; a name removes one of yours as an entry only). File deletion checks every project and global index for references after clearing, and only unlinks regular files; shared files, directories, symlinks and missing files are preserved or reported. The older `--delete-files` flag is still accepted for compatibility. On Claude Code's CLI, deletion uses `$.process.run`; environments without process execution can still clear the indexes.
+- `/jev-data clear learned` removes learned model capabilities, output samples and turn lengths (and the saved-tool lists older versions left in the store), and resets this session's temporary routing facts.
+- `/jev-data clear all` clears logs and learned data together; settings, the API key and model facts stay.
 
 These clear commands preserve plugin settings and the API key. Log files are emptied and left as zero-byte dated files; if logging is enabled, new lines are written again on later events.
 
@@ -432,12 +386,9 @@ claude plugin test plugins/jev-router
 
 Tests answer Jev with the test's own `http.fetch` hook and model requests with the test's own `turn.step` hook. They use a placeholder key and make no network or model calls. They verify routing behaviour, not Jev's accuracy or real task success.
 
-### Measuring the filtering against the real Jev
+### Measuring the judgment against the real Jev
 
-The unit tests cannot say whether the filtering is any good. Two checks that can, run after any change to the gate or fit questions, the thresholds or what is sent to Jev:
-
-- **Wording.** Call the `decide` tool with a state shaped like the router's (`request`, `recent_context`, `available_skills` as `name: description` lines) and the candidate yes/no questions side by side. Compare a clear match, a request that asks for several things in turn, an unrelated request and a greeting.
-- **End to end.** For each labelled request run `claude -p "<request>" --tools "" --max-turns 1 --no-session-persistence` from the project folder (`--tools ""` switches every tool off, so nothing a request names can run), then read the new `round` lines with `"origin":"sdk"` from the log (`write_log` on): `gate`, `shortlist`, `fits`, `selected`. Use single-phase requests, other skills, a multi-phase request, one that names the skill, and several that need none. Report recall (was every needed skill handed over), noise (how many beyond them), false hits (a request that needs none but got one), and tokens (a hint block is about 330 characters plus one `- name: description` line per skill, against the skill listing without the router).
+The unit tests cannot say whether Jev's feasibility answers are any good. After a change to the question wording, a tier or effort description or what is sent to Jev, check it end to end: for each labelled request run `claude -p "<request>" --tools "" --max-turns 1 --no-session-persistence` from the project folder (`--tools ""` switches every tool off), then read the new `round` lines with `"origin":"sdk"` from the log (`write_log` on): `jev_feasible` and the `decision`. Use a precisely described mechanical edit (the smallest tier at low effort must rate feasible), a cross-layer design question (it must not), and a few in between, and report the pairs picked against what you would have chosen.
 
 ### Interface limits
 
@@ -451,3 +402,4 @@ Validated and mock-tested with Claude Code 2.1.296 (the binary bundled in the of
 4. Send a request a small model clearly cannot do well and check that its pairs fall below the threshold in `jev_feasible`, so a dearer able pair runs.
 5. Wait past the cache lifetime and confirm the next turn sees `expired` and staying is costed as a rebuild for a model switch only; a running tool loop keeps its plan. Confirm `/clear`, `/resume`, compaction and a separate chat start without earlier cache facts.
 6. Change a description with `/jev-model set`, reload, and confirm `/jev-model settings` and the next request use it. Restore with `unset` or `defaults`.
+7. Run `/jev-router:refresh-models`, check that Claude reads only Anthropic pages and shows a diff, then `/jev-model facts`, `/jev-model facts rollback` and `/jev-model` (no refresh suggestion afterwards).

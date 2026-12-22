@@ -5,7 +5,7 @@ description: You may ask Jev (TypeSafe) to decide a narrow question within your 
 
 # Ask Jev
 
-Jev already screens every user message for a fitting skill or saved tool before you see it, and what it picked rides beside the message. This skill is about the other decisions, the ones that come up while you work. You **may** hand those to Jev with `mcp__jev-router__decide`; nothing requires it.
+Jev already picks the model and effort for every user message before you see it. This skill is about the other decisions, the ones that come up while you work. You **may** hand those to Jev with `mcp__jev-router__decide`; nothing requires it.
 
 ## When it fits
 

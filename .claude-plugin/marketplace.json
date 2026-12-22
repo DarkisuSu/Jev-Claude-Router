@@ -6,7 +6,7 @@
     {
       "name": "jev-router",
       "source": "./plugins/jev-router",
-      "description": "Routes skills and models with TypeSafe Jev and supplies automatic assistant-owned typed decisions throughout a task"
+      "description": "Routes each message to the cheapest Claude model and effort TypeSafe Jev judges able to do the work, and supplies automatic assistant-owned typed decisions throughout a task"
     }
   ]
 }

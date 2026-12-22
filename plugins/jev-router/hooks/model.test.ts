@@ -4,8 +4,8 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { FAKE_KEY, PROMPT, logLines, memoryStore, rankWide, rerank, world, type World } from './testkit'
-import { rankWideBody } from './router'
+import { FAKE_KEY, PROMPT, logLines, memoryStore, jevAnswer, world, type World } from './testkit'
+import { feasibilityBody } from './router'
 import { FAMILIES, availableFrom, decide, familyOf, learn, monotonic, planStep } from './model'
 import { outputEstimate } from './cost'
 
@@ -51,7 +51,7 @@ const answers = (feasible: Record<string, number> = {}) =>
   (q: Record<string, unknown>) =>
     // Request 1 carries the skill gates and/or the model questions; Jev answers what is asked.
     'catalog_has_match' in q || Object.keys(q).some(k => k.startsWith('feasible::'))
-      ? { status: 200, body: rankWide(0.9, 'speckit-specify', feasible, q) }
+      ? { status: 200, body: jevAnswer(feasible, q) }
       : { status: 200, body: rerank(q, { 'speckit-specify': 0.2 }) }
 
 const CAPS = {
@@ -70,7 +70,7 @@ const turn = async ($: Engine, w: World, text = PROMPT) => {
   return w
 }
 
-const ON = { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' }
+const ON = { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' }
 
 const steps = (w: World) => logLines(w).filter(l => l.type === 'step')
 
@@ -78,7 +78,7 @@ const steps = (w: World) => logLines(w).filter(l => l.type === 'step')
 // and haiku are learned. No context is known here, so pairs are ordered by
 // list price, then tier, then effort (unknown test ids: tier, then effort).
 describe('model routing', () => {
-  test('dry-run: logs what Jev would send and sends the session model unchanged', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, feasibility_threshold: 0.6 } }, async ($, on) => {
+  test('dry-run: logs what Jev would send and sends the session model unchanged', { options: { typesafe_api_key: FAKE_KEY, write_log: true, feasibility_threshold: 0.6 } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'opus::high': 0.9 }))
@@ -96,7 +96,7 @@ describe('model routing', () => {
     expect(logLines(w).find(l => l.type === 'round')?.decision).toEqual({ family: 'opus', effort: 'high', how: 'cheapest-feasible', threshold: 0.6 })
   })
 
-  test('Jev is asked every routable tier at every effort, apart from cost', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('Jev is asked every routable tier at every effort, apart from cost', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers())
@@ -110,7 +110,7 @@ describe('model routing', () => {
     expect(questions.effort_level).toBeUndefined()
   })
 
-  test('on: every main step of the turn is sent with the learned full id and effort', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('on: every main step of the turn is sent with the learned full id and effort', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'opus::high': 0.9 }))
@@ -123,10 +123,10 @@ describe('model routing', () => {
     expect(seen.map(s => `${s.model}/${String(s.effort)}`)).toEqual([`${OPUS}/high`, `${OPUS}/high`])
     expect(second.usage?.model).toBe(OPUS)
     expect(steps(w).map(s => s.answered_by)).toEqual([OPUS, OPUS])
-    expect(w.fetches.length).toBe(2)
+    expect(w.fetches.length).toBe(1)
   })
 
-  test('on: the cheapest pair Jev judges feasible runs: a lower tier and a lower effort first', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('on: the cheapest pair Jev judges feasible runs: a lower tier and a lower effort first', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'haiku::medium': 0.9, 'haiku::high': 0.95, 'opus::low': 0.99 }))
@@ -168,7 +168,7 @@ describe('model routing', () => {
     expect(seen[0]).toEqual({ model: OPUS, effort: 'max', agentId: undefined })
   })
 
-  test('on: a cheaper pair below the feasibility threshold gives way to a dearer feasible one', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on', feasibility_threshold: 0.6 } }, async ($, on) => {
+  test('on: a cheaper pair below the feasibility threshold gives way to a dearer feasible one', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on', feasibility_threshold: 0.6 } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'haiku::low': 0.59, 'opus::medium': 0.8 }))
@@ -206,7 +206,7 @@ describe('model routing', () => {
     expect(steps(w)[0]?.reasons).toContain('model:fallback-haiku (no-jev-answer)')
   })
 
-  test('the effort descriptions Jev sees come from settings', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('the effort descriptions Jev sees come from settings', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, { ...LEARNED, advanced: { effort_low: 'my low', effort_high: 'my high' } })
     const w = world(on, answers())
@@ -221,7 +221,7 @@ describe('model routing', () => {
     expect(questions['feasible::opus::medium'].instructions).toContain('Moderate thoroughness')
   })
 
-  test('on: a tier whose full id has not been learned is neither asked nor sent', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('on: a tier whose full id has not been learned is neither asked nor sent', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, {})
     const w = world(on, answers({ 'opus::high': 0.9 }))
@@ -230,12 +230,12 @@ describe('model routing', () => {
     await turn($, w)
     await step($, 't1', 0)
 
-    expect(Object.keys(JSON.parse(w.fetches[0]?.body ?? '{}').questions).some(k => k.startsWith('feasible::'))).toBe(false)
+    expect(w.fetches.length).toBe(0)
     expect(seen[0]?.model).toBe(SONNET)
-    expect(steps(w)[0]?.reasons).toContain('model:none-routable')
+    expect(steps(w)[0]?.reasons).toContain('model:no-jev-answer')
   })
 
-  test('on: a tier whose effort support is unknown is not asked about', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('on: a tier whose effort support is unknown is not asked about', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, { caps: { ...CAPS, families: { haiku: { id: HAIKU, ok: true, at: '' } } } })
     const w = world(on, answers({ 'haiku::low': 0.9 }))
@@ -244,11 +244,11 @@ describe('model routing', () => {
     await turn($, w)
     await step($, 't1', 0)
 
-    expect(JSON.parse(w.fetches[0]?.body ?? '{}').questions['feasible::haiku::low']).toBeUndefined()
+    expect(w.fetches.map(f => JSON.parse(f.body).questions['feasible::haiku::low'])).toEqual(w.fetches.map(() => undefined))
     expect(seen[0]?.model).toBe(SONNET)
   })
 
-  test('on: a target known to take no effort is sent without one', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('on: a target known to take no effort is sent without one', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, { caps: { ...CAPS, families: { haiku: { id: HAIKU, ok: true, effort: false, at: '' } } } })
     const w = world(on, answers({ 'haiku::low': 0.9 }))
@@ -261,7 +261,7 @@ describe('model routing', () => {
     expect(steps(w)[0]?.reasons).toContain('effort:target-has-none')
   })
 
-  test('on: a Jev error keeps the session model', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('on: a Jev error keeps the session model', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, () => ({ status: 529, body: {} }))
@@ -274,7 +274,7 @@ describe('model routing', () => {
     expect(steps(w)[0]?.reasons).toContain('model:no-jev-answer')
   })
 
-  test('on: subagent steps keep their own model', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('on: subagent steps keep their own model', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'opus::high': 0.9 }))
@@ -286,7 +286,7 @@ describe('model routing', () => {
     expect(seen[0]).toEqual({ model: HAIKU, effort: 'medium', agentId: 'a1' })
   })
 
-  test('on: a failed routed request is resent on the session model and the model is not tried again', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('on: a failed routed request is resent on the session model and the model is not tried again', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'opus::high': 0.9 }))
@@ -314,13 +314,13 @@ describe('model routing', () => {
     await turn($, w)
     await step($, 't1', 0)
 
-    expect(Object.keys(JSON.parse(w.fetches[0]?.body ?? '{}').questions).some(k => k.startsWith('feasible::'))).toBe(false)
+    expect(w.fetches.length).toBe(0)
     expect(seen[0]?.model).toBe(SONNET)
   })
 })
 
 describe('learning and probe', () => {
-  test('a main step teaches the current family without any probe', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('a main step teaches the current family without any probe', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, {})
     const w = world(on, answers({ 'opus::high': 0.9 }))
@@ -333,7 +333,7 @@ describe('learning and probe', () => {
     expect(status.text).toContain(`sonnet: ${SONNET}, seen answering, takes effort (from main-step)`)
   })
 
-  test('probe resolves each alias through a subagent, learns from its step, and arms the resend check', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('probe resolves each alias through a subagent, learns from its step, and arms the resend check', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     const clock = mock.clock(on)
     mock.store(on, {})
     const w = world(on, answers({ 'opus::high': 0.9 }))
@@ -386,7 +386,7 @@ describe('automatic probe', () => {
     return aliases
   }
 
-  test('first use: the message waits for the probe, then Jev chooses the model; once per load', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('first use: the message waits for the probe, then Jev chooses the model; once per load', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     const clock = mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers())
@@ -415,7 +415,7 @@ describe('automatic probe', () => {
     expect(aliases).toEqual(['sonnet'])
   })
 
-  test('a probe that never answers holds the message only for the wait, then it goes on', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('a probe that never answers holds the message only for the wait, then it goes on', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     const clock = mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers())
@@ -431,7 +431,7 @@ describe('automatic probe', () => {
     expect(logLines(w).find(l => l.type === 'probe' && l.kind === 'wait')).toMatchObject({ families: ['sonnet'], done: false })
   })
 
-  test('probe_wait_ms 0 does not hold the message', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('probe_wait_ms 0 does not hold the message', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, { ...LEARNED, advanced: { probe_wait_ms: 0 } })
     const w = world(on, answers())
@@ -443,7 +443,7 @@ describe('automatic probe', () => {
     expect(aliases).toEqual(['sonnet'])
   })
 
-  test('no automatic probe with model routing off', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, model_routing: 'off' } }, async ($, on) => {
+  test('no automatic probe with model routing off', { options: { typesafe_api_key: FAKE_KEY, model_routing: 'off' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, {})
     const w = world(on, answers())
@@ -453,7 +453,7 @@ describe('automatic probe', () => {
     expect(aliases).toEqual([])
   })
 
-  test('auto_probe off is kept in $.store', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true } }, async ($, on) => {
+  test('auto_probe off is kept in $.store', { options: { typesafe_api_key: FAKE_KEY } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, { advanced: { auto_probe: false } })
     const w = world(on, answers())
@@ -479,86 +479,10 @@ describe('automatic probe', () => {
   })
 })
 
-describe('skill selection switch', () => {
-  const wideQuestions = (w: World) => JSON.parse(w.fetches[0]?.body ?? '{}').questions as Record<string, unknown>
-
-  test('on by default: skills are ranked and gated beside the model questions', { options: ON }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::high': 0.9 }))
-    bottom(on)
-    await turn($, w)
-    expect(Object.keys(wideQuestions(w))).toEqual(expect.arrayContaining(['which', 'catalog_has_match', 'feasible::opus::high']))
-    expect(logLines(w).find(l => l.type === 'round')?.skill_routing).toBe(true)
-  })
-
-  test('off: no skill is asked about or suggested, and model routing carries on', { options: { ...ON, skill_routing: false, tool_routing: true } }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::high': 0.9 }))
-    const seen = bottom(on)
-
-    await turn($, w)
-    await step($, 't1', 0)
-
-    // One request, with the model questions alone.
-    expect(w.fetches.length).toBe(1)
-    const keys = Object.keys(wideQuestions(w))
-    expect(keys.every(k => k.startsWith('feasible::'))).toBe(true)
-    expect(keys.length).toBe(10)
-    // Nothing is added beside the prompt, and the model still switches.
-    expect(w.seen?.context ?? []).toEqual([])
-    expect(seen[0]).toEqual({ model: OPUS, effort: 'high', agentId: undefined })
-    const round = logLines(w).find(l => l.type === 'round')!
-    expect(round).toMatchObject({ skill_routing: false, outcome: 'no-match', reason: 'skill-routing-off', index_size: 0 })
-    expect(round.decision.family).toBe('opus')
-  })
-
-  test('off with model routing off too: Jev is not called at all', { options: { ...ON, skill_routing: false, tool_routing: true, model_routing: 'off' } }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::high': 0.9 }))
-    bottom(on)
-    await turn($, w)
-    expect(w.fetches.length).toBe(0)
-    expect(logLines(w).find(l => l.type === 'round')?.reason).toBe('skill-routing-off')
-  })
-
-  test('/jev-model skills writes the setting and applies at once; the status line shows it', { options: ON }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::high': 0.9 }))
-    bottom(on)
-
-    expect((await $.command.run({ command: 'jev-model', args: 'skills' })).text).toContain('skill selection is on')
-    const off = await $.command.run({ command: 'jev-model', args: 'skills off' })
-    expect(off.text).toContain('skill selection is now off')
-    expect(w.sets).toEqual([{ key: 'jev-router@inline.skill_routing', value: false }])
-    expect((await $.command.run({ command: 'jev-model', args: '' })).text).toContain('skill selection: off')
-
-    await turn($, w)
-    expect(Object.keys(wideQuestions(w)).every(k => k.startsWith('feasible::'))).toBe(true)
-
-    const back = await $.command.run({ command: 'jev-model', args: 'skills on' })
-    expect(back.text).toContain('skill selection is now on')
-    expect(w.sets.at(-1)).toEqual({ key: 'jev-router@inline.skill_routing', value: true })
-    expect((await $.command.run({ command: 'jev-model', args: '' })).text).toContain('skill selection: on')
-  })
-
-  test('defaults turns skill selection back off', { options: { ...ON, skill_routing: true, tool_routing: true } }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers())
-    bottom(on)
-    await $.command.run({ command: 'jev-model', args: 'defaults' })
-    expect(w.configRows.find(r => r.key.endsWith('.skill_routing'))?.value).toBe(false)
-  })
-})
-
 describe('settings kept off the page', () => {
-  test('set applies at once, unset restores the default, bad values change nothing', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('set applies at once, unset restores the default, bad values change nothing', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     mock.clock(on)
-    mock.store(on, {})
+    mock.store(on, LEARNED)
     const w = world(on, answers({ 'opus::high': 0.9 }))
     const requestChars = () => (JSON.parse(w.fetches.at(-1)?.body ?? '{}').state.request as string).length
 
@@ -575,7 +499,7 @@ describe('settings kept off the page', () => {
     expect(requestChars()).toBe(1000)
   })
 
-  test('an effort description keeps its case and spaces, and settings lists the change', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('an effort description keeps its case and spaces, and settings lists the change', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'opus::high': 0.9 }))
@@ -589,7 +513,7 @@ describe('settings kept off the page', () => {
     expect(list).toContain('timeout_ms = 9000  [default]')
   })
 
-  test('an unknown name is refused with the list', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true } }, async ($, on) => {
+  test('an unknown name is refused with the list', { options: { typesafe_api_key: FAKE_KEY } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, {})
     world(on, answers({ 'opus::high': 0.9 }))
@@ -600,7 +524,7 @@ describe('settings kept off the page', () => {
 })
 
 describe('reset to defaults', () => {
-  test('/jev-model defaults restores changed settings, keeps the API key and switches the flag off', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('/jev-model defaults restores changed settings, keeps the API key and switches the flag off', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     mock.clock(on)
     const w = world(on, answers({ 'opus::high': 0.9 }))
 
@@ -608,11 +532,10 @@ describe('reset to defaults', () => {
 
     expect(w.sets).toEqual([
       { key: 'jev-router@inline.model_threshold', value: 0.5 },
-      { key: 'jev-router@inline.skill_routing', value: false },
       { key: 'jev-router@inline.fallback_model', value: 'session' },
       { key: 'jev-router@inline.reset_to_defaults', value: false },
     ])
-    expect(out.text).toContain('model_threshold, skill_routing, fallback_model')
+    expect(out.text).toContain('model_threshold, fallback_model')
     expect(w.sets.some(s => s.key.endsWith('typesafe_api_key'))).toBe(false)
   })
 })
@@ -697,7 +620,7 @@ describe('turn note', () => {
   // The engine's own answer for a turn: the model's text, shown as it is.
   const complete = (on: On) => on('turn.complete', () => ({ text: 'hi' }) as never)
 
-  test('a switched turn says which model answered and what Jev chose', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on' } }, async ($, on) => {
+  test('a switched turn says which model answered and what Jev chose', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'haiku::low': 0.9 }))
@@ -712,7 +635,7 @@ describe('turn note', () => {
     expect(done.text).toBe(`jev-router: answered by ${HAIKU} · requested effort low · cheapest feasible haiku/low, cost unknown`)
   })
 
-  test('a fallback turn names the fallback', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true, model_routing: 'on', fallback_model: 'haiku' } }, async ($, on) => {
+  test('a fallback turn names the fallback', { options: { typesafe_api_key: FAKE_KEY, write_log: true, model_routing: 'on', fallback_model: 'haiku' } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, () => ({ status: 500, body: {} }))
@@ -727,7 +650,7 @@ describe('turn note', () => {
     expect(done.text).toContain('fallback haiku (no-jev-answer)')
   })
 
-  test('a dry-run turn says nothing was switched', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, write_log: true } }, async ($, on) => {
+  test('a dry-run turn says nothing was switched', { options: { typesafe_api_key: FAKE_KEY, write_log: true } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'haiku::low': 0.9 }))
@@ -753,7 +676,7 @@ describe('a bigger tier is never rated below a smaller one', () => {
     expect(raw.sonnet.low).toBe(0.1)
   })
 
-  test('what Sonnet can do Opus can too: the likelier of the cheaper pairs is not undercut by an inverted Opus', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, model_routing: 'on', write_log: true } }, async ($, on) => {
+  test('what Sonnet can do Opus can too: the likelier of the cheaper pairs is not undercut by an inverted Opus', { options: { typesafe_api_key: FAKE_KEY, model_routing: 'on', write_log: true } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, LEARNED)
     const w = world(on, answers({ 'sonnet::medium': 0.9 }))
@@ -765,7 +688,7 @@ describe('a bigger tier is never rated below a smaller one', () => {
     expect(round.jev_feasible_raw.opus.medium).toBe(0.1)
   })
 
-  test('tier_monotonic off uses Jev\'s ratings as given and records no raw copy', { options: { typesafe_api_key: FAKE_KEY, skill_routing: true, tool_routing: true, model_routing: 'on', write_log: true } }, async ($, on) => {
+  test('tier_monotonic off uses Jev\'s ratings as given and records no raw copy', { options: { typesafe_api_key: FAKE_KEY, model_routing: 'on', write_log: true } }, async ($, on) => {
     mock.clock(on)
     mock.store(on, { ...LEARNED, advanced: { tier_monotonic: false } })
     const w = world(on, answers({ 'sonnet::medium': 0.9 }))
@@ -777,147 +700,12 @@ describe('a bigger tier is never rated below a smaller one', () => {
   })
 
   test('the questions say the tier is judged on ability, and the default descriptions say what each can do', () => {
-    const asked = rankWideBody('Fix the bug.', [], { model: 'jev-latest', gateThreshold: 0.3, fitsThreshold: 0.3, shortlist: 3, modelFamilies: ['sonnet', 'opus'] }).questions as Record<string, { instructions: string }>
+    const asked = feasibilityBody('Fix the bug.', { model: 'jev-latest', modelFamilies: ['sonnet', 'opus'] }).questions as Record<string, { instructions: string }>
     const q = asked['feasible::opus::high']!.instructions
     expect(q).toContain('A more capable tier can do everything a less capable one can')
     expect(q).toContain('Anything a smaller tier can complete, it can complete too.')
     expect(q).toContain('routing_context.judging')
     expect(asked['feasible::sonnet::high']!.instructions).toContain('It can do everything the smaller tier can')
-  })
-})
-
-describe('escalating when the work goes wrong', () => {
-  const ESCALATE = { ...ON, escalation: 'on' }
-
-  // The tool beneath: a command starting "fail" errors, any other works.
-  const tools = (on: On) => {
-    on('tool.call', async (_$, e) => ({ isError: String((e as { command?: unknown }).command ?? '').startsWith('fail') ? true : undefined, result: 'x' }) as never)
-  }
-  const call = ($: Engine, command: string, tool = 'Bash') => $.tool.call({ tool, command, file_path: command } as never)
-  const sent = (seen: Seen[]) => seen.map(s => `${s.model}/${String(s.effort)}`)
-
-  test('three failed commands in a row raise the effort for the steps after, and it stays raised', { options: ESCALATE }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::medium': 0.9 }))
-    const seen = bottom(on)
-    tools(on)
-
-    await turn($, w)
-    await step($, 't1', 0)
-    await call($, 'fail one')
-    await call($, 'fail two')
-    await call($, 'fail three')
-    await step($, 't1', 1)
-    await step($, 't1', 2)
-
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/high`, `${OPUS}/high`])
-    const escalations = steps(w).map(s => s.escalation).filter(Boolean)
-    expect(escalations).toHaveLength(1)
-    expect(escalations[0]).toMatchObject({ trigger: 'failures', kind: 'effort', to_effort: 'high', live: true })
-    expect(steps(w)[1]!.reasons).toContain('escalate:failures')
-  })
-
-  test('a command that works in between ends the run, so nothing is raised', { options: ESCALATE }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::medium': 0.9 }))
-    const seen = bottom(on)
-    tools(on)
-
-    await turn($, w)
-    await step($, 't1', 0)
-    await call($, 'fail one')
-    await call($, 'fail two')
-    await call($, 'fine')
-    await call($, 'fail three')
-    await step($, 't1', 1)
-
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/medium`])
-    expect(steps(w).some(s => s.escalation)).toBe(false)
-  })
-
-  test('failed reads and searches are ordinary searching', { options: ESCALATE }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::medium': 0.9 }))
-    const seen = bottom(on)
-    tools(on)
-
-    await turn($, w)
-    await step($, 't1', 0)
-    for (const tool of ['Read', 'Grep', 'Read', 'Glob']) await call($, 'fail x', tool)
-    await step($, 't1', 1)
-
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/medium`])
-  })
-
-  test('dry-run only logs what it would do', { options: { ...ON, escalation: 'dry-run' } }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::medium': 0.9 }))
-    const seen = bottom(on)
-    tools(on)
-
-    await turn($, w)
-    await step($, 't1', 0)
-    for (const c of ['fail 1', 'fail 2', 'fail 3']) await call($, c)
-    await step($, 't1', 1)
-
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/medium`])
-    expect(steps(w)[1]!.escalation).toMatchObject({ trigger: 'failures', to_effort: 'high', live: false })
-  })
-
-  test('off watches nothing', { options: { ...ON, escalation: 'off' } }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::medium': 0.9 }))
-    const seen = bottom(on)
-    tools(on)
-
-    await turn($, w)
-    await step($, 't1', 0)
-    for (const c of ['fail 1', 'fail 2', 'fail 3']) await call($, c)
-    await step($, 't1', 1)
-
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/medium`])
-    expect(steps(w).some(s => s.escalation)).toBe(false)
-  })
-
-  test('with model routing dry-run nothing is switched, whatever escalation says', { options: { ...ESCALATE, model_routing: 'dry-run' } }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::medium': 0.9 }))
-    const seen = bottom(on)
-    tools(on)
-
-    await turn($, w)
-    await step($, 't1', 0)
-    for (const c of ['fail 1', 'fail 2', 'fail 3']) await call($, c)
-    await step($, 't1', 1)
-
-    expect(sent(seen)).toEqual([`${SONNET}/medium`, `${SONNET}/medium`])
-    expect(steps(w)[1]!.escalation).toMatchObject({ live: false })
-  })
-
-  test('a new turn starts clean', { options: ESCALATE }, async ($, on) => {
-    mock.clock(on)
-    mock.store(on, LEARNED)
-    const w = world(on, answers({ 'opus::medium': 0.9 }))
-    const seen = bottom(on)
-    tools(on)
-    on('turn.complete', () => ({ text: '' }) as never)
-
-    await turn($, w)
-    await step($, 't1', 0)
-    for (const c of ['fail 1', 'fail 2', 'fail 3']) await call($, c)
-    await step($, 't1', 1)
-    await $.turn.complete({ turnId: 't1', answer: 'OK', durationMs: 1, isAborted: false } as never)
-    await $.prompt.submit({ text: PROMPT, asUser: true })
-    await $.turn.start({ text: PROMPT, turnId: 't2' })
-    await step($, 't2', 0)
-
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/high`, `${OPUS}/medium`])
   })
 })
 
@@ -948,92 +736,6 @@ describe('Fable, the tier above Opus', () => {
   })
 })
 
-describe('Jev decides how to escalate', () => {
-  const ESC = { ...ON, escalation: 'on', fable_routing: true }
-  const FABLE = 'claude-fable-test-id'
-  const WITH_FABLE = { caps: { ...CAPS, families: { ...CAPS.families, fable: { id: FABLE, ok: true, effort: true, at: '' } } } }
-
-  const tools = (on: On) => {
-    on('tool.call', async (_$, e) => ({ isError: String((e as { command?: unknown }).command ?? '').startsWith('fail') ? true : undefined, result: 'x' }) as never)
-  }
-  const trouble = async ($: Engine) => {
-    for (const command of ['fail one', 'fail two', 'fail three']) await $.tool.call({ tool: 'Bash', command } as never)
-  }
-  // Jev's answer to the trouble question, or an error; the rest as for routing.
-  const jev = (change: Record<string, number> | 'broken') => (q: Record<string, unknown>) =>
-    'change' in q
-      ? change === 'broken'
-        ? { status: 500, body: {} }
-        : { status: 200, body: { model: 'jev-test-1', answers: { change: { type: 'choice', choice: Object.keys(change)[0], probabilities: change, confidence: 0.8 } }, usage: { input_tokens: 300, output_tokens: 5 } } }
-      : answers({ 'opus::medium': 0.9 })(q)
-  const sent = (seen: Seen[]) => seen.map(s => `${s.model}/${String(s.effort)}`)
-  const asked = (w: World) => w.fetches.map(f => JSON.parse(f.body)).find(b => b.questions && 'change' in b.questions)
-  const run = async ($: Engine, on: On, change: Record<string, number> | 'broken', store: object = { caps: CAPS }) => {
-    mock.clock(on)
-    mock.store(on, store)
-    const w = world(on, jev(change))
-    const seen = bottom(on)
-    tools(on)
-    await turn($, w)
-    await step($, 't1', 0)
-    await trouble($)
-    await step($, 't1', 1)
-    await step($, 't1', 2)
-    return { w, seen }
-  }
-
-  test('Jev says the model lacked thoroughness: the effort goes up', { options: ESC }, async ($, on) => {
-    const { w, seen } = await run($, on, { more_effort: 0.7, larger_model: 0.2, no_change: 0.1 }, WITH_FABLE)
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/high`, `${OPUS}/high`])
-    expect(steps(w).map(s => s.escalation).find(Boolean)).toMatchObject({ trigger: 'failures', by: 'jev', kind: 'effort', jev: { choice: 'more_effort' }, live: true })
-  })
-
-  test('Jev says the model tried and was still wrong: the next larger model runs', { options: ESC }, async ($, on) => {
-    const { w, seen } = await run($, on, { larger_model: 0.8, more_effort: 0.1, no_change: 0.1 }, WITH_FABLE)
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${FABLE}/high`, `${FABLE}/high`])
-    expect(steps(w).map(s => s.escalation).find(Boolean)).toMatchObject({ by: 'jev', kind: 'model', jev: { choice: 'larger_model' } })
-  })
-
-  test('Jev says the failures are ordinary: nothing changes', { options: ESC }, async ($, on) => {
-    const { w, seen } = await run($, on, { no_change: 0.8, more_effort: 0.1, larger_model: 0.1 }, WITH_FABLE)
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/medium`, `${OPUS}/medium`])
-    expect(steps(w).map(s => s.escalation).find(Boolean)).toMatchObject({ by: 'jev', kind: 'none', jev: { choice: 'no_change' } })
-  })
-
-  test('without an answer from Jev the cheaper rung, more effort, is taken', { options: ESC }, async ($, on) => {
-    const { w, seen } = await run($, on, 'broken')
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/high`, `${OPUS}/high`])
-    expect(steps(w).map(s => s.escalation).find(Boolean)).toMatchObject({ by: 'fallback', kind: 'effort' })
-  })
-
-  test('Jev is told the request, the counts and Anthropic\'s diagnosis, and offered only the options that exist', { options: ESC }, async ($, on) => {
-    const { w } = await run($, on, { more_effort: 0.6, no_change: 0.4 })
-    const body = asked(w)
-    expect(body.state.request).toBe(PROMPT)
-    expect(body.state.escalation).toMatchObject({ trigger: 'failures', failed_calls_in_a_row: 3, current: { effort: 'medium' } })
-    expect(body.questions.change.instructions).toContain('clearly tried but was still wrong')
-    expect(body.questions.change.instructions).toContain('did not try hard enough')
-    // No larger model is known here, so it is not offered.
-    expect(Object.keys(body.questions.change.criteria)).toEqual(['no_change', 'more_effort'])
-  })
-
-  test('with a larger model known, all three options are offered', { options: ESC }, async ($, on) => {
-    const { w } = await run($, on, { more_effort: 0.6, no_change: 0.4 }, WITH_FABLE)
-    expect(Object.keys(asked(w).questions.change.criteria)).toEqual(['no_change', 'more_effort', 'larger_model'])
-  })
-
-  test('dry-run asks Jev too, and records the answer without switching', { options: { ...ESC, escalation: 'dry-run' } }, async ($, on) => {
-    const { w, seen } = await run($, on, { larger_model: 0.8, more_effort: 0.1, no_change: 0.1 }, WITH_FABLE)
-    expect(sent(seen)).toEqual([`${OPUS}/medium`, `${OPUS}/medium`, `${OPUS}/medium`])
-    expect(steps(w).map(s => s.escalation).find(Boolean)).toMatchObject({ by: 'jev', jev: { choice: 'larger_model' }, live: false })
-  })
-
-  test('what Jev is sent about the work follows the switches: no code with sharing off', { options: { ...ESC, jev_context_enabled: false } }, async ($, on) => {
-    const { w } = await run($, on, { more_effort: 0.6, no_change: 0.4 })
-    expect(asked(w).state.escalation.work).toBeUndefined()
-  })
-})
-
 describe('what the log showed', () => {
   const FABLE = 'claude-fable-test-id'
   const ALL = { version: '9.9.9', families: { haiku: { id: HAIKU, ok: true, effort: true, at: '' }, sonnet: { id: SONNET, ok: true, effort: true, at: '' }, opus: { id: OPUS, ok: true, effort: true, at: '' } }, retryOk: true }
@@ -1058,7 +760,7 @@ describe('what the log showed', () => {
     expect(d.effort).toBe('medium')
   })
 
-  test('Fable is not asked about unless Route to Fable is on, even when it is listed and learned', { options: { ...ON, skill_routing: false } }, async ($, on) => {
+  test('Fable is not asked about unless Route to Fable is on, even when it is listed and learned', { options: { ...ON } }, async ($, on) => {
     mock.clock(on); mock.store(on, { caps: WITH_FABLE })
     const w = world(on, answers())
     await turn($, w)
@@ -1066,14 +768,14 @@ describe('what the log showed', () => {
     expect(feasibleIds(w).some(id => id.includes('::opus::'))).toBe(true)
   })
 
-  test('with Route to Fable on, it is asked about like the other tiers', { options: { ...ON, skill_routing: false, fable_routing: true } }, async ($, on) => {
+  test('with Route to Fable on, it is asked about like the other tiers', { options: { ...ON, fable_routing: true } }, async ($, on) => {
     mock.clock(on); mock.store(on, { caps: WITH_FABLE })
     const w = world(on, answers())
     await turn($, w)
     expect(feasibleIds(w).filter(id => id.includes('::fable::'))).toHaveLength(5)
   })
 
-  test('Fable is not probed while it is off, so no message waits for it', { options: { ...ON, skill_routing: false } }, async ($, on) => {
+  test('Fable is not probed while it is off, so no message waits for it', { options: { ...ON } }, async ($, on) => {
     mock.clock(on); mock.store(on, { caps: ALL })
     const aliases: string[] = []
     on('agent.spawn', async (_, e) => { aliases.push(String(e.model)); return { model: FABLE } as never })
@@ -1083,7 +785,7 @@ describe('what the log showed', () => {
     expect(w.fetches.length).toBeGreaterThan(0)
   })
 
-  test('a family probed lately that taught nothing is not probed again for a day, when others are routable', { options: { ...ON, skill_routing: false, fable_routing: true } }, async ($, on) => {
+  test('a family probed lately that taught nothing is not probed again for a day, when others are routable', { options: { ...ON, fable_routing: true } }, async ($, on) => {
     mock.clock(on); mock.store(on, { caps: ALL, 'probe-tried': { fable: 0 } })
     const aliases: string[] = []
     on('agent.spawn', async (_, e) => { aliases.push(String(e.model)); return { model: FABLE } as never })
@@ -1093,7 +795,7 @@ describe('what the log showed', () => {
     expect(w.fetches.length).toBeGreaterThan(0)
   })
 
-  test('the first probe is remembered, so the next session does not repeat it', { options: { ...ON, skill_routing: false, fable_routing: true } }, async ($, on) => {
+  test('the first probe is remembered, so the next session does not repeat it', { options: { ...ON, fable_routing: true } }, async ($, on) => {
     mock.clock(on)
     const saved = memoryStore(on, { caps: ALL, advanced: { probe_wait_ms: 0 } })
     const aliases: string[] = []
