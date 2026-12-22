@@ -14,11 +14,11 @@ export const MODEL_FACTS_DESCRIPTION =
 const price = {
   type: 'object',
   properties: {
-    input: { type: 'number', exclusiveMinimum: 0, maximum: 100 },
-    output: { type: 'number', maximum: 500, description: 'At least the input price.' },
-    cache_read: { type: 'number', description: 'About 10% of input.' },
-    cache_write_5m: { type: 'number', description: '1.25 x input; derived when absent.' },
-    cache_write_1h: { type: 'number', description: '2 x input; derived when absent.' },
+    input: { type: 'number', exclusiveMinimum: 0, description: 'As the official page states it.' },
+    output: { type: 'number', exclusiveMinimum: 0 },
+    cache_read: { type: 'number', exclusiveMinimum: 0, description: 'The cache hit price as the page states it; the share of input differs by model.' },
+    cache_write_5m: { type: 'number', description: 'As the page states it; 1.25 x input when absent.' },
+    cache_write_1h: { type: 'number', description: 'As the page states it; 2 x input when absent.' },
   },
   required: ['input', 'output', 'cache_read'],
 }

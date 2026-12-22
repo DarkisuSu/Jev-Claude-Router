@@ -1,7 +1,7 @@
 {
   "name": "jev-router",
   "displayName": "Jev Router",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Routes each message to the cheapest Claude model and effort TypeSafe Jev judges able to do the work, and supplies automatic assistant-owned typed decisions throughout a task",
   "author": {
     "name": "Darkisu.Su"

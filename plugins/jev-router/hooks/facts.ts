@@ -95,20 +95,23 @@ export const officialSource = (source: unknown): string | undefined => {
   }
 }
 
-const near = (value: number, target: number, tolerance: number) => Math.abs(value - target) <= target * tolerance
-
-// One price object (per million tokens). The cache read price is a share of input;
-// the cache writes are fixed multiples of it. Absent writes are derived.
+// One price object (per million tokens), as the official page states it. The
+// numbers are not judged: the page is the authority, and the guard is where they
+// may come from (an Anthropic host), that nothing is stored when anything is
+// malformed, and the diff the person sees (rollback undoes it). Only the shape is
+// checked: positive finite numbers. A cache write the page states is kept; an
+// absent one is derived (1.25 x and 2 x input).
 const checkPrice = (label: string, v: unknown, errors: string[]): Price | undefined => {
   if (!record(v)) { errors.push(`${label}: expected an object with input, output and cache_read`); return undefined }
   const { input, output, cache_read: read, cache_write_5m: w5, cache_write_1h: w1 } = v as Record<string, unknown>
-  const num = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
-  if (!num(input) || input <= 0 || input > 100) { errors.push(`${label}: input must be a number above 0 and at most 100 (USD per million tokens)`); return undefined }
-  if (!num(output) || output < input || output > 500) { errors.push(`${label}: output must be at least the input price and at most 500`); return undefined }
-  if (!num(read) || read < input * 0.04 || read > input * 0.16) { errors.push(`${label}: cache_read must be about 5% to 15% of input`); return undefined }
-  if (w5 !== undefined && (!num(w5) || !near(w5, input * 1.25, 0.02))) { errors.push(`${label}: cache_write_5m must be 1.25 x input`); return undefined }
-  if (w1 !== undefined && (!num(w1) || !near(w1, input * 2, 0.02))) { errors.push(`${label}: cache_write_1h must be 2 x input`); return undefined }
-  return { input, output, read, write5m: input * 1.25, write1h: input * 2 }
+  const num = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+  for (const [name, value] of [['input', input], ['output', output], ['cache_read', read]] as const) {
+    if (!num(value)) { errors.push(`${label}: ${name} must be a number above 0 (USD per million tokens)`); return undefined }
+  }
+  for (const [name, value] of [['cache_write_5m', w5], ['cache_write_1h', w1]] as const) {
+    if (value !== undefined && !num(value)) { errors.push(`${label}: ${name} must be a number above 0 when given`); return undefined }
+  }
+  return { input, output, read, write5m: (w5 as number | undefined) ?? input * 1.25, write1h: (w1 as number | undefined) ?? input * 2 }
 }
 
 const checkText = (label: string, v: unknown, errors: string[], tier: boolean): string | undefined => {

@@ -221,7 +221,7 @@ Four kinds of facts can change without a release. They are kept in `$.store` (ke
 `set_model_facts` checks everything before it stores anything, and one error stores nothing:
 
 - the source is an https URL on an Anthropic domain (a subdomain is fine; a look-alike is not);
-- model ids are known families (`claude-haiku|sonnet|opus|fable-…`), prices are in sane ranges (input above 0 and at most 100, output at least input, cache read about 5% to 15% of input, cache write 1.25× and 2× of input);
+- model ids are known families (`claude-haiku|sonnet|opus|fable-…`), prices are not judged against ranges or ratios (the official page is the authority, and a model's cache hit can be 2.5%, 5% or 10% of input); only their shape is checked (positive numbers), a cache write the page states is kept and an absent one is derived (1.25× and 2× of input);
 - tier descriptions say what the tier **can** do and are refused if they say what it is "reserved for" or "only for" (such wording once made Jev rate Opus below Sonnet in nearly every round), at most 500 characters each; the template at most 2000 and with only the four placeholders, both descriptions required.
 
 Tier and effort descriptions and the template are proposals: the skill shows them to you before you rely on them, and `/jev-model facts rollback` undoes the last change (the previous version is always kept; a second rollback redoes it).

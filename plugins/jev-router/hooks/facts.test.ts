@@ -18,7 +18,7 @@ const ok = (r: Checked) => {
 const errors = (r: Checked) => (r.ok ? [] : r.errors)
 
 describe('what a refresh may store', () => {
-  test('an Anthropic page and a sane price are accepted; the cache writes are derived', () => {
+  test('an Anthropic page and a price are accepted; the cache writes are derived when the page gives none', () => {
     const r = ok(checkInput({ source: SRC, prices: { 'claude-sonnet-5-6': price } }, emptyFacts(), free))
     expect(r.items['price:claude-sonnet-5-6']).toMatchObject({ by: 'refresh', source: SRC, date: NOW })
     expect((r.items['price:claude-sonnet-5-6']!.value as any).base).toEqual({ input: 2, output: 10, read: 0.2, write5m: 2.5, write1h: 4 })
@@ -31,26 +31,33 @@ describe('what a refresh may store', () => {
     expect(errors(checkInput({ source: 'https://example.com/prices', prices: { 'claude-sonnet-5-6': price } }, emptyFacts(), free))[0]).toContain('source')
   })
 
-  test('prices outside sane ranges, unknown models and wrong cache multiples are refused, and one error stores nothing', () => {
+  test('the numbers are the page\'s to state: only malformed ones, unknown models and a stranger source are refused, and one error stores nothing', () => {
     const bad = (prices: unknown) => errors(checkInput({ source: SRC, prices } as Input, emptyFacts(), free)).join(' | ')
-    expect(bad({ 'claude-sonnet-5-6': { ...price, cache_read: 1.5 } })).toContain('cache_read')
-    expect(bad({ 'claude-sonnet-5-6': { ...price, output: 1 } })).toContain('output')
+    const good = (prices: unknown) => checkInput({ source: SRC, prices } as Input, emptyFacts(), free)
+    // Fable's cache hit is 2.5% of input on the pricing page: not a number to judge.
+    const fable = good({ 'claude-fable-5-2': { input: 8, output: 40, cache_read: 0.2 } })
+    expect(fable.ok).toBe(true)
+    expect((ok(fable).items['price:claude-fable-5-2']!.value as any).base).toEqual({ input: 8, output: 40, read: 0.2, write5m: 10, write1h: 16 })
+    // A cache write the page states is kept as stated, not derived.
+    const stated = ok(good({ 'claude-sonnet-5-6': { ...price, cache_write_5m: 3, cache_write_1h: 5 } }))
+    expect((stated.items['price:claude-sonnet-5-6']!.value as any).base).toMatchObject({ write5m: 3, write1h: 5 })
+    expect(good({ 'claude-sonnet-5-6': { ...price, output: 1, cache_read: 1.5, input: 900 } }).ok).toBe(true)
     expect(bad({ 'claude-sonnet-5-6': { ...price, input: 0 } })).toContain('input')
-    expect(bad({ 'claude-sonnet-5-6': { ...price, input: 900 } })).toContain('input')
-    expect(bad({ 'claude-sonnet-5-6': { ...price, cache_write_5m: 9 } })).toContain('cache_write_5m')
-    expect(bad({ 'claude-sonnet-5-6': { ...price, cache_write_1h: 9 } })).toContain('cache_write_1h')
+    expect(bad({ 'claude-sonnet-5-6': { ...price, output: -1 } })).toContain('output')
+    expect(bad({ 'claude-sonnet-5-6': { ...price, cache_read: 'cheap' } })).toContain('cache_read')
+    expect(bad({ 'claude-sonnet-5-6': { ...price, cache_write_5m: 0 } })).toContain('cache_write_5m')
     expect(bad({ 'gpt-5': price })).toContain('not a known model id')
     expect(bad({ 'claude-mystery-1': price })).toContain('not a known model id')
     expect(bad({ 'claude-sonnet-5-6[1m]': price })).toContain('not a known model id')
     expect(bad({})).toContain('1 to 30')
-    const mixed = checkInput({ source: SRC, prices: { 'claude-sonnet-5-6': price, 'claude-opus-5-6': { ...price, cache_read: 2 } } }, emptyFacts(), free)
+    const mixed = checkInput({ source: SRC, prices: { 'claude-sonnet-5-6': price, 'claude-opus-5-6': { ...price, cache_read: 'x' } } } as any, emptyFacts(), free)
     expect(mixed.ok).toBe(false)
   })
 
   test('a second rate above 100k tokens is checked the same way and kept', () => {
     const r = ok(checkInput({ source: SRC, prices: { 'claude-haiku-5-5': { input: 0.1, output: 0.5, cache_read: 0.01, above_100k: { input: 0.5, output: 2.5, cache_read: 0.05 } } } }, emptyFacts(), free))
     expect((r.items['price:claude-haiku-5-5']!.value as any).above100k.input).toBe(0.5)
-    expect(errors(checkInput({ source: SRC, prices: { 'claude-haiku-5-5': { ...price, above_100k: { input: 1, output: 0.1, cache_read: 0.1 } } } }, emptyFacts(), free)).join()).toContain('above_100k')
+    expect(errors(checkInput({ source: SRC, prices: { 'claude-haiku-5-5': { ...price, above_100k: { input: 1, output: 'x', cache_read: 0.1 } } } } as any, emptyFacts(), free)).join()).toContain('above_100k')
   })
 
   test('a tier description must say what the tier can do, within 500 characters', () => {
